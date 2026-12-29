@@ -50,10 +50,9 @@ def test_every_text_used_in_code_exists():
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
 @pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.model", "menu.filament",
                                        "menu.camera", "menu.help"), ("menu.describe", "menu.vision"),
-                                      ("vision.key", "vision.model", "vision.address", "vision.crop", "vision.save",
-                                       "button.cancel"),
-                                      ("vision.key_saved", "vision.model", "vision.address", "vision.crop",
-                                       "vision.save", "button.cancel"),
+                                      *[("vision.provider", "vision.address", key, "vision.model", "vision.crop",
+                                         "vision.save", "vision.get_key", "button.cancel")
+                                        for key in ("vision.key", "vision.key_saved")],
                                       ("vision.description", "vision.save_picture", "button.close"),
                                       ("menu.load", "menu.unload"), ("menu.slice", "menu.print_file"),
                                       ("result.list", "result.print", "result.save", "button.close"),

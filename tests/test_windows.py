@@ -377,16 +377,60 @@ def test_practice_printer_has_no_camera(window, link):
     assert window.spoken[-1] == i18n.t("vision.practice")
 
 
-def test_vision_settings(window, vault):
-    old = vision.Config(vision.DEFAULT_ADDRESS, "m", False, "secret")
-    dialog = VisionSettingsDialog(window, old)
-    assert dialog.read() == old                 # empty field keeps the key ...
-    assert dialog.key.GetValue() == ""          # ... which is never shown
-    dialog.address.SetValue("https://example.org/v1")
-    assert dialog.read().key == ""              # a key never goes to another service
-    comtypes.client.GetModule("oleacc.dll")
-    assert accessible_name(dialog.model).rstrip(":") == i18n.t("vision.model").replace("&", "").rstrip(":")
+@pytest.fixture
+def vision_dialog(window, vault, monkeypatch):
+    monkeypatch.setattr(vision, "ollama_models", lambda _address: [])
+    vision.save_config(vision.Config(vision.DEFAULT_ADDRESS, "my/model", False, "secret"))
+    dialog = VisionSettingsDialog(window, vision.load_config())
+
+    def choose(name):
+        dialog.provider.SetSelection(dialog.provider.FindString(name))
+        dialog._show_provider()
+    dialog.choose = choose
+    yield dialog
     dialog.Destroy()
+
+
+def test_vision_settings_keep_the_key(vision_dialog):
+    assert vision_dialog.read() == vision.load_config()     # empty field keeps the key ...
+    assert vision_dialog.key.GetValue() == ""               # ... which is never shown
+    assert not vision_dialog.address.IsShown()
+
+
+def test_every_provider_can_be_chosen(vision_dialog, vault):
+    for provider in vision.PROVIDERS[1:]:
+        vision_dialog.choose(provider.name)
+        config = vision_dialog.read()
+        assert (config.address, config.model) == (provider.address, provider.models[0])
+        assert config.key == ""                             # a key never goes to another service
+        assert vision.check_address(config.address) is None
+        assert vision_dialog.key.IsShown() == vision_dialog.get_key.IsShown() == (not config.local)
+    vision_dialog.choose("OpenRouter")
+    assert vision_dialog.read().key == "secret" and vision_dialog.read().model == "my/model"
+
+
+def test_other_service(vision_dialog, window):
+    vision_dialog.choose(i18n.t("vision.provider.other"))
+    assert vision_dialog.address.IsShown() and not vision_dialog.get_key.IsShown()
+    assert vision_dialog._problem(vision_dialog.read())[1] is vision_dialog.address
+    vision_dialog.address.SetValue("https://example.org/v1/")
+    assert vision_dialog._problem(vision_dialog.read()) == ("vision.error.no_key", vision_dialog.key)
+    vision_dialog.key.SetValue("other")
+    assert vision_dialog._problem(vision_dialog.read()) == ("vision.no_model", vision_dialog.model)
+    vision_dialog.model.SetValue("m")
+    assert vision_dialog._problem(vision_dialog.read()) is None
+    saved = vision.load_config()
+    assert (saved.address, saved.model, saved.key) == ("https://example.org/v1", "m", "other")
+    again = VisionSettingsDialog(window, saved)
+    assert again.address.IsShown() and again.read() == saved
+    again.Destroy()
+
+
+def test_vision_fields_have_names(vision_dialog):
+    comtypes.client.GetModule("oleacc.dll")
+    for field, key in ((vision_dialog.provider, "vision.provider"), (vision_dialog.model, "vision.model"),
+                       (vision_dialog.key, "vision.key_saved")):
+        assert accessible_name(field).rstrip(":") == i18n.t(key).replace("&", "").rstrip(":")
 
 
 def test_background_uses_windows_notification(window, monkeypatch):

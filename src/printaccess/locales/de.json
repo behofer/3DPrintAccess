@@ -278,5 +278,9 @@
   "ask.vision.text": "Kamerabild an {host} senden?\n\nDas Bild geht über das Internet an diesen Dienst und an den Anbieter des Modells. Es kann auch das Zimmer und Menschen darin zeigen. Dazu sende ich den Druckstatus, aber keine Zugangsdaten des Druckers.\n\nGesendet wird nur, wenn du eine Beschreibung anforderst. Ich frage für diesen Dienst nicht noch einmal.",
   "ask.vision.yes": "Bild senden",
   "ask.vision.no": "Nicht senden",
-  "vision.error.timeout": "Die Beschreibung dauert zu lange, ich habe abgebrochen. Ein kleineres Modell ist schneller."
+  "vision.error.timeout": "Die Beschreibung dauert zu lange, ich habe abgebrochen. Ein kleineres Modell ist schneller.",
+  "vision.provider": "A&nbieter:",
+  "vision.provider.other": "Anderer Dienst, OpenAI-kompatibel",
+  "vision.get_key": "Schlüssel im &Browser holen",
+  "vision.no_model": "Trage ein Modell ein."
 }

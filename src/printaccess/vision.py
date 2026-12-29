@@ -16,12 +16,42 @@ import keyring.errors
 from . import settings
 from .i18n import language
 
-DEFAULT_ADDRESS = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "anthropic/claude-opus-5.6"
 KEY_SERVICE = "3DPrintAccess"
 TIMEOUT_SECONDS = 120
 LOCAL_TIMEOUT_SECONDS = 600     # without a graphics card a local model needs minutes
-MAX_TOKENS = 4000          # some models think first, and that counts too
+MAX_TOKENS = 8000          # some models think first, and that counts too
+
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    address: str
+    models: tuple = ()     # suggestions, the first one is the default
+    key_page: str = ""     # empty: works without a key
+
+
+# All of them offer an endpoint in the format of OpenAI.
+PROVIDERS = (
+    Provider("OpenRouter", "https://openrouter.ai/api/v1",
+             ("anthropic/claude-opus-5.6", "anthropic/claude-haiku-5.5", "openai/gpt-6.2-sol", "google/gemini-helium"),
+             "https://openrouter.ai/keys"),
+    Provider("OpenAI", "https://api.openai.com/v1", ("gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"),
+             "https://platform.openai.com/api-keys"),
+    Provider("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+             ("gemini-helium", "gemini-4-neon", "gemini-3.5-flash-lite"), "https://aistudio.google.com/apikey"),
+    Provider("Anthropic", "https://api.anthropic.com/v1",
+             ("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"), "https://platform.claude.com/settings/keys"),
+    Provider("Ollama", "http://localhost:11434/v1", ("gemma4:12b",)),
+)
+DEFAULT_ADDRESS, DEFAULT_MODEL = PROVIDERS[0].address, PROVIDERS[0].models[0]
+OPENAI = PROVIDERS[1]
+
+
+def provider_for(address):
+    """Known provider with this address or None."""
+    return next((provider for provider in PROVIDERS if provider.address == address), None)
+
 
 PROMPT = """You describe a camera picture of a 3D printer to a blind person. Answer in {language}, in short, \
 simple sentences, as plain text without formatting.
@@ -77,16 +107,38 @@ class Config:
 def load_config():
     data = settings.load().get("vision") or {}
     address = data.get("address") or DEFAULT_ADDRESS
+    return Config(address, data.get("model") or saved_model(address), bool(data.get("crop")), saved_key(address))
+
+
+def saved_key(address):
     try:
-        key = keyring.get_password(KEY_SERVICE, address) or ""
+        return keyring.get_password(KEY_SERVICE, address) or ""
     except keyring.errors.KeyringError:
-        key = ""
-    return Config(address, data.get("model") or DEFAULT_MODEL, bool(data.get("crop")), key)
+        return ""
+
+
+def saved_model(address):
+    """The model last used with this service, otherwise its default."""
+    provider = provider_for(address)
+    return ((settings.load().get("vision_models") or {}).get(address)
+            or (provider.models[0] if provider else ""))
+
+
+def ollama_models(address):
+    """Installed models that can read pictures. Empty if Ollama does not answer."""
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(
+                address.rstrip("/").removesuffix("/v1") + "/api/tags", timeout=3) as response:
+            return [model["name"] for model in json.load(response)["models"]
+                    if "vision" in model.get("capabilities", ("vision",))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def save_config(config):
     """The key goes into the Windows Credential Manager, never into a file. It belongs to one address."""
-    settings.save(vision={"address": config.address, "model": config.model, "crop": config.crop})
+    settings.save(vision={"address": config.address, "model": config.model, "crop": config.crop},
+                  vision_models={**(settings.load().get("vision_models") or {}), config.address: config.model})
     try:
         if config.key:
             keyring.set_password(KEY_SERVICE, config.address, config.key)
@@ -122,7 +174,9 @@ def request_body(config, picture, status_text, filament_question):
     url = "data:image/jpeg;base64," + base64.b64encode(picture).decode()
     # Without a graphics card, thinking takes minutes and hardly improves a short description.
     extra = {"reasoning_effort": "none"} if config.local else {}
-    return {**extra, "model": config.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": [
+    # OpenAI has replaced max_tokens, the others still use it.
+    extra["max_completion_tokens" if config.address == OPENAI.address else "max_tokens"] = MAX_TOKENS
+    return {**extra, "model": config.model, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]}
 
 
@@ -151,6 +205,8 @@ def _ask(config, body):
         if error.code == 400 and "reasoning_effort" in body:   # not every local server knows this value
             return _ask(config, {key: value for key, value in body.items() if key != "reasoning_effort"})
         known = {401: "key", 402: "credit", 403: "key", 404: "model", 429: "busy"}
+        if error.code == 400 and b"api key" in error.read(5000).lower():   # Gemini
+            raise VisionError("vision.error.key", {}) from None
         if error.code in known:
             raise VisionError(f"vision.error.{known[error.code]}", {}) from None
         raise VisionError("vision.error.http", {"code": error.code}) from None

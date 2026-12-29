@@ -19,7 +19,7 @@ Frühe Entwicklung. Das geht schon:
 - Filament auf der externen Spule laden und entladen
 - STL und 3MF mit den Profilen von Bambu Studio slicen. Schichthöhe, Füllung, Wände, Stützen und Rand kannst du ändern, bei STL auch Anzahl und Größe.
 - Geslicte Dateien an den Drucker senden und drucken
-- Auf Wunsch das Kamerabild von einem KI-Modell beschreiben lassen, über OpenRouter oder jeden anderen OpenAI-kompatiblen Dienst, auch lokal
+- Auf Wunsch das Kamerabild von einem KI-Modell beschreiben lassen, über OpenRouter, OpenAI, Google Gemini, Anthropic, lokal mit Ollama oder über einen anderen OpenAI-kompatiblen Dienst
 - Übungsdrucker zum Ausprobieren ohne echtes Gerät
 - Test, welche Ansagen dein Screenreader vorliest
 
@@ -30,7 +30,18 @@ Andere Modelle kannst du ausprobieren, die App warnt dich vorher. Als Screenread
 
 ## Starten
 
-Du brauchst Windows, Python 3.11 oder neuer und Bambu Studio, das schon einmal mit dem Drucker verbunden war.
+Du brauchst Windows 10 oder 11 (64 Bit) und Bambu Studio, das schon einmal mit dem Drucker verbunden war.
+
+1. Lade auf der Seite „Releases“ die Datei `3DPrintAccess-…-windows-x64.zip` herunter und entpacke sie ganz.
+2. Starte im Ordner `3DPrintAccess` die Datei `3DPrintAccess.exe`.
+3. Windows kann beim ersten Start warnen, weil das Programm nicht signiert ist. Wähle „Weitere Informationen“, dann „Trotzdem ausführen“, wenn du der Quelle vertraust.
+4. Übe zuerst mit dem Übungsdrucker: Strg+U.
+
+Zum Steuern muss am Drucker der Entwicklermodus an sein: Einstellungen, LAN-Modus, Entwicklermodus. Danach funktioniert die Bambu-App mit diesem Drucker nicht mehr. Status lesen geht auch ohne.
+
+### Aus dem Quellcode
+
+Dafür brauchst du Python 3.11 oder neuer.
 
 ```
 python -m venv .venv
@@ -38,7 +49,9 @@ python -m venv .venv
 .venv\Scripts\python -m printaccess
 ```
 
-Tasten: Strg+D verbinden, Strg+U Übungsdrucker, F5 Status ansagen, Strg+P pausieren, Strg+R fortsetzen,
+### Tasten
+
+Strg+D verbinden, Strg+U Übungsdrucker, F5 Status ansagen, Strg+P pausieren, Strg+R fortsetzen,
 Strg+M Meldung beantworten, Strg+Umschalt+A abbrechen,
 Strg+L Filament laden, Strg+E Filament entladen, Strg+O Modell slicen, Strg+G geslicte Datei drucken,
 Strg+B Kamerabild beschreiben, Strg+T Ansagen testen.
@@ -74,7 +87,7 @@ Early development. This already works:
 - Load and unload filament on the external spool
 - Slice STL and 3MF with the profiles of Bambu Studio. You can change layer height, infill, walls, supports and brim, for STL also count and size.
 - Send sliced files to the printer and print them
-- On request, have an AI model describe the camera picture, through OpenRouter or any other OpenAI compatible service, also a local one
+- On request, have an AI model describe the camera picture, through OpenRouter, OpenAI, Google Gemini, Anthropic, locally with Ollama, or another OpenAI compatible service
 - Practice printer to try the app without real hardware
 - A test that shows which announcements your screen reader speaks
 
@@ -85,7 +98,18 @@ You are welcome to try other models, the app warns you first. NVDA is the only s
 
 ## Start
 
-You need Windows, Python 3.11 or newer, and Bambu Studio that has been connected to the printer once.
+You need Windows 10 or 11 (64 bit) and Bambu Studio that has been connected to the printer once.
+
+1. Download `3DPrintAccess-…-windows-x64.zip` from the "Releases" page and unpack all of it.
+2. Start `3DPrintAccess.exe` in the folder `3DPrintAccess`.
+3. Windows may warn you at the first start, because the program is not signed. Choose "More info", then "Run anyway", if you trust the source.
+4. Practise with the practice printer first: Ctrl+U.
+
+To control the printer, developer mode must be on: Settings, LAN Only Mode, Developer Mode. After that the Bambu app no longer works with this printer. Reading the status also works without it.
+
+### From the source code
+
+You need Python 3.11 or newer.
 
 ```
 python -m venv .venv
@@ -93,7 +117,9 @@ python -m venv .venv
 .venv\Scripts\python -m printaccess
 ```
 
-Keys: Ctrl+D connect, Ctrl+U practice printer, F5 speak status, Ctrl+P pause, Ctrl+R resume,
+### Keys
+
+Ctrl+D connect, Ctrl+U practice printer, F5 speak status, Ctrl+P pause, Ctrl+R resume,
 Ctrl+M answer message, Ctrl+Shift+A cancel,
 Ctrl+L load filament, Ctrl+E unload filament, Ctrl+O slice a model, Ctrl+G print a sliced file,
 Ctrl+B describe the camera picture, Ctrl+T test announcements.

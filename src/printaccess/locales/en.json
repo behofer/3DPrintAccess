@@ -278,5 +278,9 @@
   "ask.vision.text": "Send the camera picture to {host}?\n\nThe picture goes over the internet to this service and to the provider of the model. It may also show the room and people in it. I also send the print status, but no access data of the printer.\n\nPictures are only sent when you ask for a description. I will not ask again for this service.",
   "ask.vision.yes": "Send picture",
   "ask.vision.no": "Do not send",
-  "vision.error.timeout": "The description takes too long, I stopped. A smaller model is faster."
+  "vision.error.timeout": "The description takes too long, I stopped. A smaller model is faster.",
+  "vision.provider": "&Provider:",
+  "vision.provider.other": "Other service, OpenAI compatible",
+  "vision.get_key": "Get a key in the &browser",
+  "vision.no_model": "Enter a model."
 }

@@ -30,6 +30,11 @@ def server():
             self.end_headers()
             self.wfile.write(data if isinstance(data, bytes) else json.dumps(data).encode())
 
+        def do_GET(self):
+            self.send_response(200 if self.path == "/api/tags" else 404)
+            self.end_headers()
+            self.wfile.write(json.dumps(self.server.tags).encode())
+
         def log_message(self, *_args):
             pass
     result = HTTPServer(("127.0.0.1", 0), Handler)
@@ -54,6 +59,7 @@ def test_describe(server):
 @pytest.mark.parametrize("reply, key", [
     ((401, {}, {}), "vision.error.key"), ((402, {}, {}), "vision.error.credit"),
     ((404, {}, {}), "vision.error.model"), ((429, {}, {}), "vision.error.busy"),
+    ((400, {"error": {"message": "API key not valid."}}, {}), "vision.error.key"),
     ((500, {}, {}), "vision.error.http"), ((200, b"<html>", {}), "vision.error.answer"),
     ((200, {"choices": []}, {}), "vision.error.answer"),
     ((200, {"choices": [{"message": {"content": None}}]}, {}), "vision.error.answer"),
@@ -64,7 +70,22 @@ def test_errors_are_explained(server, reply, key):
     with pytest.raises(vision.VisionError) as error:
         vision.describe(server.config, b"x", "")
     assert error.value.args[0] == key
-    assert i18n.t(key, **error.value.args[1]) and len(server.requests) == 1
+    assert i18n.t(key, **error.value.args[1])
+    assert len(server.requests) == (2 if reply[0] == 400 else 1)   # 400: tried again without reasoning_effort
+
+
+def test_openai_gets_the_new_name_for_the_limit():
+    for provider in vision.PROVIDERS:
+        body = vision.request_body(vision.Config(provider.address, "m", False), b"x", "", False)
+        assert ("max_completion_tokens" in body) == (provider.name == "OpenAI") != ("max_tokens" in body)
+
+
+def test_ollama_models(server):
+    server.tags = {"models": [{"name": "sees", "capabilities": ["vision"]}, {"name": "blind", "capabilities": []}]}
+    assert vision.ollama_models(server.config.address) == ["sees"]
+    server.tags = []
+    assert vision.ollama_models(server.config.address) == []
+    assert vision.ollama_models("http://127.0.0.1:1/v1") == []
 
 
 def test_slow_service_is_not_called_unreachable(server, monkeypatch):
