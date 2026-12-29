@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from ..i18n import language, t
 from . import messages
+from .control import ANSWERABLE
 from .models import device_prefix, tested_name
 
 STATES = ("IDLE", "PREPARE", "RUNNING", "PAUSE", "FINISH", "FAILED", "SLICING")
@@ -40,7 +41,13 @@ class Status:
     bed: int | None
     bed_target: int | None
     filament_present: bool | None
+    has_ams: bool
     codes: tuple              # codes of all active messages, 8 or 16 hex digits
+
+    @property
+    def tested(self):
+        """Has somebody controlled a printer like this with our commands?"""
+        return self.model is not None and not self.has_ams
 
 
 def parse(raw, serial):
@@ -51,6 +58,7 @@ def parse(raw, serial):
     for entry in raw.get("hms") or ():
         codes.append(f"{int(entry['attr']):08X}{int(entry['code']):08X}")
     switch = raw.get("hw_switch_state")
+    ams = raw.get("ams")
     return Status(
         device=device_prefix(serial), model=tested_name(serial),
         state=raw.get("gcode_state", ""), job=raw.get("subtask_name") or "",
@@ -60,6 +68,7 @@ def parse(raw, serial):
         nozzle=_number(raw.get("nozzle_temper")), nozzle_target=_number(raw.get("nozzle_target_temper")),
         bed=_number(raw.get("bed_temper")), bed_target=_number(raw.get("bed_target_temper")),
         filament_present=None if switch is None else switch != 0,
+        has_ams=bool(isinstance(ams, dict) and ams.get("ams")),
         codes=tuple(codes))
 
 
@@ -76,6 +85,10 @@ def duration_text(minutes):
     if hours:
         return t("duration.hours", hours=hours)
     return t("duration.minutes", minutes=rest)
+
+
+# Codes for which we know from experience what helps
+HINTS = ("07FF8003", "07FF8010", "07FF8011")
 
 
 def message_text(code, device):
@@ -110,7 +123,12 @@ def _progress(status):
 def lines(status):
     """Everything we know, one fact per line."""
     result = [t("status.state", state=state_text(status))]
-    result += [t("status.message", text=message_text(code, status.device)) for code in status.codes]
+    for code in status.codes:
+        result.append(t("status.message", text=message_text(code, status.device)))
+        if code in HINTS:
+            result.append(t("status.hint", text=t(f"hint.{code}")))
+        if code in ANSWERABLE:
+            result.append(t("message.answer"))
     if status.job:
         key = "status.job" if status.state in ("PREPARE", "RUNNING", "PAUSE") else "status.last_job"
         result.append(t(key, job=status.job))
@@ -119,6 +137,8 @@ def lines(status):
     result += _temperature("bed", status.bed, status.bed_target)
     if status.filament_present is not None:
         result.append(t("status.filament_yes" if status.filament_present else "status.filament_no"))
+    if status.has_ams:
+        result.append(t("status.ams_untested"))
     result.append(t("status.model_tested", model=status.model) if status.model
                   else t("status.model_untested", device=status.device))
     return result
@@ -139,7 +159,11 @@ def changes(old, new):
     result = []
     if new.state != old.state:
         result.append(state_text(new) + ".")
-    result += [message_text(code, new.device) for code in new.codes if code not in old.codes]
+    for code in new.codes:
+        if code not in old.codes:
+            result.append(message_text(code, new.device))
+            if code in ANSWERABLE:
+                result.append(t("message.answer"))
     if old.codes and not new.codes:
         result.append(t("message.cleared"))
     return result

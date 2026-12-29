@@ -1,7 +1,8 @@
-"""Permanent connection to a real printer in the local network. READ ONLY.
+"""Permanent connection to a real printer in the local network.
 
-The only thing this module ever sends is "pushall", a request for the full status.
+On its own it only asks for the status. Commands are sent by send(), and only the user triggers that.
 """
+import itertools
 import json
 import socket
 import ssl
@@ -10,6 +11,7 @@ import time
 
 import paho.mqtt.client as mqtt
 
+from .control import NotConnected
 from .status import merge
 
 DISCOVERY_PORT = 2021
@@ -55,13 +57,15 @@ def find_address(serial, stop, seconds=DISCOVERY_SECONDS):
 
 
 class PrinterConnection:
-    """Calls on_report(raw) and on_problem(text_key) from a background thread."""
+    """Calls on_report(raw), on_reply(reply) and on_problem(text_key) from a background thread."""
 
-    def __init__(self, credentials, on_report, on_problem):
+    def __init__(self, credentials, on_report, on_reply, on_problem):
         self.serial = credentials.serial
         self._code = credentials.access_code
-        self._on_report, self._on_problem = on_report, on_problem
+        self._on_report, self._on_reply, self._on_problem = on_report, on_reply, on_problem
         self._raw = {}
+        # Other programs see and use the same channel, so do not start at 1.
+        self._numbers = itertools.count(20000 + int(time.time()) % 10000)
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._client = None
@@ -76,6 +80,18 @@ class PrinterConnection:
         if client:
             client.disconnect()
             client.loop_stop()
+
+    def send(self, command):
+        """Send a command, return its sequence number. Never queues: an old command must not run later."""
+        client = self._client
+        if client is None or not client.is_connected():
+            raise NotConnected
+        number = str(next(self._numbers))
+        result = client.publish(f"device/{self.serial}/request",
+                                json.dumps({"print": {**command, "sequence_id": number}}))
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise NotConnected
+        return number
 
     def _problem(self, key):
         if not self._stop.is_set():
@@ -121,8 +137,11 @@ class PrinterConnection:
             report = json.loads(message.payload).get("print")
         except (ValueError, AttributeError):
             return
-        if not isinstance(report, dict) or report.get("command", "push_status") != "push_status":
+        if not isinstance(report, dict) or self._stop.is_set():
+            return
+        if report.get("command", "push_status") != "push_status":
+            self._on_reply(report)
             return
         self._raw = merge(self._raw, report)
-        if "gcode_state" in self._raw and not self._stop.is_set():
+        if "gcode_state" in self._raw:
             self._on_report(self._raw)

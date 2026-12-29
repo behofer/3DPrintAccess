@@ -3,11 +3,12 @@ import re
 import string
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from printaccess import i18n
-from printaccess.printer import connection, credentials, messages, simulator, status
+from printaccess.printer import connection, control, credentials, messages, simulator, status
 
 SOURCE = Path(i18n.__file__).parent
 
@@ -21,7 +22,7 @@ def german(monkeypatch, tmp_path):
 
 
 def raw(**changes):
-    return {**next(simulator.script()), **changes}
+    return {**simulator.PracticeMachine().raw, **changes}
 
 
 def parse(**changes):
@@ -40,13 +41,14 @@ def test_languages_have_same_keys_and_placeholders():
 
 def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
-    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test)\.[\w.]+)"', code))
+    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint)\.[\w.]+)"', code))
     assert len(used) > 40
     assert used - i18n.load("de").keys() == set()
 
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
-@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.help"),
+@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.help"),
+                                      ("menu.pause", "menu.resume", "menu.answer", "menu.cancel"),
                                       ("test.list", "test.start", "test.heard", "test.partly", "test.not_heard",
                                        "test.copy", "button.close"),
                                       ("menu.connect", "menu.practice", "menu.speak_status", "menu.disconnect",
@@ -160,9 +162,13 @@ class FakeClient:
 
     def publish(self, _topic, payload):
         self.sent.append(json.loads(payload))
+        return SimpleNamespace(rc=0)
 
     def disconnect(self):
         self.disconnected = True
+
+    def is_connected(self):
+        return not self.disconnected
 
 
 class Reason:
@@ -176,19 +182,20 @@ class Message:
 
 
 def make_connection():
-    reports, problems = [], []
+    reports, replies, problems = [], [], []
     return connection.PrinterConnection(credentials.Credentials("030TEST", "secret"),
-                                        reports.append, problems.append), reports, problems
+                                        reports.append, replies.append, problems.append), reports, replies, problems
 
 
 def test_connection_only_asks_for_status_and_merges():
-    link, reports, problems = make_connection()
+    link, reports, replies, problems = make_connection()
     client = FakeClient()
     link._connected(client, None, None, Reason(False))
     assert client.sent == [connection.PUSH_ALL]
     for data in (b"\xffbroken", [1], {"info": {}}, {"print": {"command": "pause"}}, {"print": {"mc_percent": 5}}):
         link._message(None, None, Message(data))
     assert reports == []   # incomplete without the state
+    assert replies == [{"command": "pause"}]
     link._message(None, None, Message({"print": {"command": "push_status", "gcode_state": "IDLE"}}))
     assert reports == [{"mc_percent": 5, "command": "push_status", "gcode_state": "IDLE"}]
     link._disconnected(None, None, None, None)
@@ -197,29 +204,145 @@ def test_connection_only_asks_for_status_and_merges():
 
 
 def test_refused_login_does_not_retry():
-    link, _reports, problems = make_connection()
+    link, _reports, _replies, problems = make_connection()
     client = FakeClient()
     link._connected(client, None, None, Reason(True))
     assert problems == ["error.login_refused"] and client.disconnected and client.sent == []
 
 
+def test_commands_are_never_queued():
+    link, *_ = make_connection()
+    with pytest.raises(control.NotConnected):
+        link.send({"command": "stop"})
+    link._client = client = FakeClient()
+    first, second = link.send({"command": "pause"}), link.send({"command": "stop"})
+    assert first != second
+    assert client.sent[1] == {"print": {"command": "stop", "sequence_id": second}}
+    client.disconnect()
+    with pytest.raises(control.NotConnected):
+        link.send({"command": "stop"})
+    assert len(client.sent) == 2
+
+
+# --- control ---
+
+ACTIONS = [value for value in vars(control).values() if isinstance(value, control.Action)]
+
+
+def test_every_action_and_hint_has_texts():
+    texts = i18n.load("de")
+    assert len(ACTIONS) == 6
+    for action in ACTIONS:
+        assert f"control.sent.{action.name}" in texts
+        assert action.code or f"control.not_now.{action.name}" in texts
+    assert all(f"hint.{code}" in texts for code in status.HINTS)
+
+
+class Clock:
+    now = 0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def controller():
+    sent, clock = [], Clock()
+
+    def send(command):
+        sent.append(command)
+        return str(len(sent))
+    result = control.Controller(send, clock)
+    result.sent, result.clock = sent, clock
+    return result
+
+
+def test_success_needs_the_new_state(controller):
+    controller.start(control.PAUSE)
+    assert controller.on_reply({"sequence_id": "1", "result": "success"}) is None
+    controller.on_status(parse(gcode_state="RUNNING"))
+    assert controller.pending
+    controller.on_status(parse(gcode_state="PAUSE"))
+    assert controller.pending is None
+    controller.clock.now = 1000
+    assert not controller.overdue()
+
+
+def test_refusals(controller):
+    controller.start(control.PAUSE)
+    assert controller.on_reply({"sequence_id": "99", "result": "fail"}) is None   # somebody else's command
+    assert controller.on_reply({"sequence_id": "1", "err_code": 84033543}) == "control.developer_mode_off"
+    controller.start(control.PAUSE)
+    assert controller.on_reply({"sequence_id": "2", "result": "FAIL"}) == "control.refused"
+
+
+def test_overdue_is_reported_once(controller):
+    controller.start(control.PAUSE)
+    controller.clock.now = 59
+    assert not controller.overdue()
+    controller.clock.now = 61
+    assert controller.overdue() and not controller.overdue()
+
+
+def test_cancel_replaces_waiting_action(controller):
+    controller.start(control.PAUSE)
+    controller.start(control.CANCEL)
+    controller.on_status(parse(gcode_state="PAUSE"))
+    assert controller.pending is control.CANCEL
+    assert [command["command"] for command in controller.sent] == ["pause", "stop"]
+
+
+def test_when_actions_are_possible():
+    question = parse(gcode_state="PAUSE", print_error=0x07FF8007)
+    assert control.CONFIRM_FILAMENT.possible(question) and control.CANCEL.possible(question)
+    assert not control.FILAMENT_INSERTED.possible(question) and not control.PAUSE.possible(question)
+    assert not control.CANCEL.possible(parse(gcode_state="FINISH"))
+
+
+def test_untested_printers_are_recognised():
+    assert parse().tested
+    assert not status.parse(raw(), "093X").tested
+    assert not parse(ams={"ams": [{"id": "0"}]}).tested
+    assert parse(ams={"ams": [], "tray_now": "255"}).tested
+
+
 # --- practice printer ---
 
-def test_practice_printer_plays_whole_print():
-    reports, done = [], threading.Event()
+def tick_until(machine, done):
+    for _ in range(60):
+        if done(machine.raw):
+            return
+        machine.tick()
+    raise AssertionError("never happened")
 
-    def collect(report):
-        reports.append(report)
-        if report["gcode_state"] == "FINISH":
-            done.set()
 
-    simulator.PracticePrinter(collect, step_seconds=0).start()
-    assert done.wait(5)
-    old, spoken = None, []
-    for report in reports:
-        new = status.parse(report, simulator.SERIAL)
-        spoken += status.changes(old, new)
-        old = new
-    assert spoken[0] == "Drucker ist bereit."
-    assert spoken[-1] == "Druck ist fertig."
-    assert any("07FF8007" in text for text in spoken)
+def test_practice_print_with_question():
+    machine = simulator.PracticeMachine()
+    tick_until(machine, lambda raw: raw["print_error"])
+    assert machine.raw["gcode_state"] == "PAUSE"
+    machine.command({"command": "resume"})               # like the real printer: prints, then asks again
+    assert machine.raw["gcode_state"] == "RUNNING"
+    machine.tick()
+    assert machine.raw["gcode_state"] == "PAUSE" and machine.raw["print_error"]
+    machine.command({"command": "ams_control", "param": "resume"})
+    assert not machine.raw["print_error"]
+    machine.tick()
+    assert machine.raw["print_error"]
+    assert machine.command({"command": "ams_control", "param": "done"})["result"] == "success"
+    tick_until(machine, lambda raw: raw["gcode_state"] == "FINISH")
+    assert machine.raw["layer_num"] == simulator.LAYERS
+    assert machine.command({"command": "pause"})["result"] == "fail"
+
+
+def test_practice_printer_runs_on_its_own():
+    states, paused = [], threading.Event()
+
+    def report(raw):
+        states.append(raw["gcode_state"])
+        if raw["gcode_state"] == "PAUSE":
+            paused.set()
+    printer = simulator.PracticePrinter(report, lambda reply: None, step_seconds=0)
+    printer.start()
+    assert paused.wait(5)
+    printer.close()
+    assert states[:2] == ["IDLE", "PREPARE"]

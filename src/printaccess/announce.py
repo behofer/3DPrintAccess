@@ -36,6 +36,17 @@ _uia.UiaRaiseNotificationEvent.argtypes = (ctypes.POINTER(IRawElementProviderSim
                                            comtypes.BSTR, comtypes.BSTR)
 
 
+_user32.GetForegroundWindow.restype = wintypes.HWND
+_user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+
+
+def app_in_foreground():
+    """NVDA ignores notifications of background programs, so the app needs another way then."""
+    process = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(_user32.GetForegroundWindow(), ctypes.byref(process))
+    return process.value == _kernel32.GetCurrentProcessId()
+
+
 def jaws_running():
     return bool(_user32.FindWindowW("JFWUI2", None))
 

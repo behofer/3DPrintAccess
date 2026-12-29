@@ -15,12 +15,14 @@ Frühe Entwicklung. Das geht schon:
 
 - Status des Druckers lesen und Änderungen ansagen: Zustand, Schicht, Restzeit, Temperaturen, Filament
 - Meldungen des Druckers als Klartext (Texte aus deinem installierten Bambu Studio)
+- Druck pausieren, fortsetzen und abbrechen, Rückfragen zum Filament beantworten. Das braucht den Entwicklermodus am Drucker.
 - Übungsdrucker zum Ausprobieren ohne echtes Gerät
 - Test, welche Ansagen dein Screenreader vorliest
 
-Geplant: Druck steuern, Filament wechseln, slicen, drucken, Kamerabild durch ein KI-Modell beschreiben lassen.
+Geplant: Filament wechseln, slicen, drucken, Kamerabild durch ein KI-Modell beschreiben lassen.
 
-Am echten Drucker erprobt ist nur das Lesen des Status am A1 mini. Andere Modelle kannst du ausprobieren.
+Am echten Drucker erprobt ist bisher nur das Lesen des Status am A1 mini. Das Steuern lief mit dieser App erst am Übungsdrucker.
+Andere Modelle kannst du ausprobieren, die App warnt dich vorher. Als Screenreader ist nur NVDA getestet.
 
 ## Starten
 
@@ -32,7 +34,8 @@ python -m venv .venv
 .venv\Scripts\python -m printaccess
 ```
 
-Tasten: Strg+D verbinden, Strg+U Übungsdrucker, F5 Status ansagen, Strg+T Ansagen testen.
+Tasten: Strg+D verbinden, Strg+U Übungsdrucker, F5 Status ansagen, Strg+P pausieren, Strg+R fortsetzen,
+Strg+M Meldung beantworten, Strg+Umschalt+X abbrechen, Strg+T Ansagen testen.
 
 ## Lizenz
 
@@ -56,12 +59,14 @@ Early development. This already works:
 
 - Read the printer status and announce changes: state, layer, time left, temperatures, filament
 - Printer messages in plain language (texts come from your installed Bambu Studio)
+- Pause, resume and cancel a print, answer questions about filament. This needs developer mode on the printer.
 - Practice printer to try the app without real hardware
 - A test that shows which announcements your screen reader speaks
 
-Planned: control prints, change filament, slice, print, have an AI model describe the camera image.
+Planned: change filament, slice, print, have an AI model describe the camera image.
 
-Only reading the status of an A1 mini has been tried on a real printer. You are welcome to try other models.
+So far only reading the status of an A1 mini has been tried on a real printer. Controlling has only been tried on the practice printer.
+You are welcome to try other models, the app warns you first. NVDA is the only screen reader tested.
 
 ## Start
 
@@ -73,7 +78,8 @@ python -m venv .venv
 .venv\Scripts\python -m printaccess
 ```
 
-Keys: Ctrl+D connect, Ctrl+U practice printer, F5 speak status, Ctrl+T test announcements.
+Keys: Ctrl+D connect, Ctrl+U practice printer, F5 speak status, Ctrl+P pause, Ctrl+R resume,
+Ctrl+M answer message, Ctrl+Shift+X cancel, Ctrl+T test announcements.
 
 ## License
 
