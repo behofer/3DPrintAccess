@@ -1,11 +1,14 @@
 """Commands for the printer and the check whether they really worked. No network, no windows."""
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 DEVELOPER_MODE_OFF = 84033543      # reply of the firmware to every command without developer mode
 
 FILAMENT_VISIBLE = "07FF8007"      # question: does filament come out of the nozzle?
 FILAMENT_EMPTY = "07FF8011"        # external spool is empty
+
+FREE = ("IDLE", "FINISH", "FAILED")    # no print is active
 
 
 @dataclass(frozen=True)
@@ -16,18 +19,24 @@ class Action:
     reached: tuple = ()            # ... and successful in these
     code: str | None = None        # answers this message; successful when the message is gone
     seconds: int = 60              # the printer must react within this time
+    condition: Callable | None = None   # further condition for "possible"
+    success: Callable | None = None     # replaces the check of "reached"
 
     def possible(self, status):
-        return self.code in status.codes if self.code else status.state in self.states
+        if self.code:
+            return self.code in status.codes
+        return status.state in self.states and (self.condition is None or self.condition(status))
 
     def successful(self, status):
+        if self.success:
+            return self.success(status)
         return self.code not in status.codes if self.code else status.state in self.reached
 
 
 PAUSE = Action("pause", {"command": "pause", "param": ""}, ("RUNNING", "PREPARE"), ("PAUSE",))
 RESUME = Action("resume", {"command": "resume", "param": ""}, ("PAUSE",), ("RUNNING", "PREPARE"))
 CANCEL = Action("cancel", {"command": "stop", "param": ""}, ("RUNNING", "PREPARE", "PAUSE"),
-                ("FAILED", "IDLE", "FINISH"))
+                FREE)
 CONFIRM_FILAMENT = Action("confirm_filament", {"command": "ams_control", "param": "done"},
                           code=FILAMENT_VISIBLE, seconds=30)
 PUSH_AGAIN = Action("push_again", {"command": "ams_control", "param": "resume"},
@@ -73,8 +82,8 @@ class Controller:
         return "control.developer_mode_off" if error == DEVELOPER_MODE_OFF else "control.refused"
 
     def overdue(self):
-        """True once if the printer did not react in time."""
+        """The action the printer did not react to in time (once), or None."""
         if self.pending and self._clock() > self._deadline:
-            self.pending = None
-            return True
-        return False
+            action, self.pending = self.pending, None
+            return action
+        return None

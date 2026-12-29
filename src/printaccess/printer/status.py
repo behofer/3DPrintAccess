@@ -6,6 +6,9 @@ from . import messages
 from .control import ANSWERABLE
 from .models import device_prefix, tested_name
 
+_CHANGE_RUNNING = 1             # upper byte of ams_status
+CHANGE_STEPS = (2, 3, 4, 5, 6, 7)
+
 STATES = ("IDLE", "PREPARE", "RUNNING", "PAUSE", "FINISH", "FAILED", "SLICING")
 
 
@@ -42,12 +45,22 @@ class Status:
     bed_target: int | None
     filament_present: bool | None
     has_ams: bool
+    change_step: int | None   # step of a running filament change
+    loaded_type: str          # filament type set at the printer for the external spool
+    nozzle_diameter: str
+    new_protocol: bool        # firmware calls the external spool 255 instead of 254
     codes: tuple              # codes of all active messages, 8 or 16 hex digits
 
     @property
     def tested(self):
         """Has somebody controlled a printer like this with our commands?"""
         return self.model is not None and not self.has_ams
+
+
+def _new_protocol(raw):
+    """Same check as in Bambu Studio."""
+    return (all(key in raw for key in ("cfg", "fun", "aux", "stat"))
+            or bool((_number(raw.get("flag3")) or 0) >> 9 & 1))
 
 
 def parse(raw, serial):
@@ -59,6 +72,7 @@ def parse(raw, serial):
         codes.append(f"{int(entry['attr']):08X}{int(entry['code']):08X}")
     switch = raw.get("hw_switch_state")
     ams = raw.get("ams")
+    ams_status = _number(raw.get("ams_status")) or 0
     return Status(
         device=device_prefix(serial), model=tested_name(serial),
         state=raw.get("gcode_state", ""), job=raw.get("subtask_name") or "",
@@ -69,6 +83,10 @@ def parse(raw, serial):
         bed=_number(raw.get("bed_temper")), bed_target=_number(raw.get("bed_target_temper")),
         filament_present=None if switch is None else switch != 0,
         has_ams=bool(isinstance(ams, dict) and ams.get("ams")),
+        change_step=ams_status & 0xFF if ams_status >> 8 == _CHANGE_RUNNING else None,
+        loaded_type=(raw.get("vt_tray") or {}).get("tray_type") or "",
+        nozzle_diameter=str(raw.get("nozzle_diameter") or "0.4"),
+        new_protocol=_new_protocol(raw),
         codes=tuple(codes))
 
 
@@ -94,6 +112,12 @@ HINTS = ("07FF8003", "07FF8010", "07FF8011")
 def message_text(code, device):
     text = messages.lookup(code, language(), device)
     return t("message.known", text=text, code=code) if text else t("message.unknown", code=code)
+
+
+def _change_text(status):
+    if status.change_step in CHANGE_STEPS:
+        return t(f"change.step.{status.change_step}")
+    return t("change.running")
 
 
 def _temperature(kind, value, target):
@@ -123,6 +147,8 @@ def _progress(status):
 def lines(status):
     """Everything we know, one fact per line."""
     result = [t("status.state", state=state_text(status))]
+    if status.change_step is not None:
+        result.append(t("status.change", step=_change_text(status)))
     for code in status.codes:
         result.append(t("status.message", text=message_text(code, status.device)))
         if code in HINTS:
@@ -139,6 +165,8 @@ def lines(status):
         result.append(t("status.filament_yes" if status.filament_present else "status.filament_no"))
     if status.has_ams:
         result.append(t("status.ams_untested"))
+    if status.loaded_type:
+        result.append(t("status.loaded_type", type=status.loaded_type))
     result.append(t("status.model_tested", model=status.model) if status.model
                   else t("status.model_untested", device=status.device))
     return result
@@ -147,6 +175,8 @@ def lines(status):
 def summary(status):
     """Short version for speech."""
     parts = [state_text(status)]
+    if status.change_step is not None:
+        parts.append(_change_text(status))
     parts += [message_text(code, status.device) for code in status.codes]
     parts += _progress(status)
     return ". ".join(part.rstrip(".") for part in parts) + "."
@@ -159,6 +189,8 @@ def changes(old, new):
     result = []
     if new.state != old.state:
         result.append(state_text(new) + ".")
+    if new.change_step != old.change_step:
+        result.append(t("change.ended") if new.change_step is None else _change_text(new) + ".")
     for code in new.codes:
         if code not in old.codes:
             result.append(message_text(code, new.device))

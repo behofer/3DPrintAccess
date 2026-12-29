@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from printaccess import i18n
-from printaccess.printer import connection, control, credentials, messages, simulator, status
+from printaccess import i18n, profiles
+from printaccess.printer import connection, control, credentials, filament, messages, simulator, status
 
 SOURCE = Path(i18n.__file__).parent
 
@@ -41,13 +41,15 @@ def test_languages_have_same_keys_and_placeholders():
 
 def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
-    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint)\.[\w.]+)"', code))
+    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament)\.[\w.]+)"', code))
     assert len(used) > 40
     assert used - i18n.load("de").keys() == set()
 
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
-@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.help"),
+@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.filament", "menu.help"),
+                                      ("menu.load", "menu.unload"),
+                                      ("filament.old.load", "filament.new", "filament.next", "button.cancel"),
                                       ("menu.pause", "menu.resume", "menu.answer", "menu.cancel"),
                                       ("test.list", "test.start", "test.heard", "test.partly", "test.not_heard",
                                        "test.copy", "button.close"),
@@ -148,9 +150,9 @@ def test_credentials_errors(tmp_path, content, key):
 # --- connection ---
 
 def test_announcement():
-    data = b"NOTIFY * HTTP/1.1\r\nLocation: 192.0.2.7\r\nUSN: 030TEST\r\n\r\n"
-    assert connection.parse_announcement(data) == ("030TEST", "192.0.2.7")
-    assert connection.parse_announcement(b"\xff\x00") == (None, None)
+    data = b"NOTIFY * HTTP/1.1\r\nLocation: 192.0.2.7\r\nUSN: 030TEST\r\nDevModel.bambu.com: N1\r\n\r\n"
+    assert connection.parse_announcement(data) == ("030TEST", "192.0.2.7", "N1")
+    assert connection.parse_announcement(b"\xff\x00") == (None, None, None)
 
 
 class FakeClient:
@@ -281,7 +283,7 @@ def test_overdue_is_reported_once(controller):
     controller.clock.now = 59
     assert not controller.overdue()
     controller.clock.now = 61
-    assert controller.overdue() and not controller.overdue()
+    assert controller.overdue() is control.PAUSE and controller.overdue() is None
 
 
 def test_cancel_replaces_waiting_action(controller):
@@ -346,3 +348,98 @@ def test_practice_printer_runs_on_its_own():
     assert paused.wait(5)
     printer.close()
     assert states[:2] == ["IDLE", "PREPARE"]
+
+
+# --- profiles ---
+
+PRINTER = "Bambu Lab A1 mini 0.4 nozzle"
+
+
+@pytest.fixture
+def library(tmp_path):
+    def write(path, **data):
+        file = tmp_path / "studio" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps(data), encoding="utf-8")
+    system = "system/BBL"
+    write(f"{system}/machine/mini.json", type="machine_model", name="Bambu Lab A1 mini", model_id="N1")
+    write(f"{system}/machine/mini04.json", type="machine", name=PRINTER, instantiation="true")
+    write(f"{system}/filament/filament_id_map.json", GFL99="PLA")
+    write(f"{system}/filament/base.json", name="base", instantiation="false", nozzle_temperature=["220"],
+          nozzle_temperature_range_low=["190"], nozzle_temperature_range_high=["240"], filament_type=["PLA"])
+    write(f"{system}/filament/pla.json", name="Generic PLA @BBL A1M", inherits="base", instantiation="true",
+          compatible_printers=[PRINTER], filament_id="GFL99")
+    write(f"{system}/filament/orphan.json", name="Generic X", inherits="missing", instantiation="true")
+    write(f"{system}/process/std.json", name="Standard", instantiation="true", layer_height="0.2",
+          compatible_printers=[PRINTER], **{"from": "system"})
+    write("user/1/process/My fine.json", name="other", inherits="Standard", layer_height="0.1", **{"from": "User"})
+    write("user/1/process/loop.json", inherits="loop")
+    (tmp_path / "studio/user/1/process/broken.json").write_text("{", encoding="utf-8")
+    return profiles.Library(tmp_path / "studio")
+
+
+def test_profiles(library):
+    assert library.names("process", PRINTER) == (["My fine"], ["Standard"])
+    assert library.flat("process", "My fine")["layer_height"] == "0.1"
+    assert library.flat("process", "My fine")["compatible_printers"] == [PRINTER]
+    assert library.system_ancestor("process", "My fine") == "Standard"
+    assert library.system_ancestor("process", "loop") is None
+    assert library.printer_name("N1", "0.4") == PRINTER
+    assert library.printer_name("N1", "0.9") is None and library.printer_name(None) is None
+    with pytest.raises(profiles.ProfileError):
+        library.flat("process", "nothing")
+
+
+def test_materials(library):
+    (pla,) = library.materials(PRINTER)
+    assert pla == profiles.Material("PLA", "PLA", "GFL99", 220, 190, 240)
+    assert library.materials(None) == profiles.FALLBACK_MATERIALS
+
+
+# --- filament ---
+
+PLA, PETG = profiles.FALLBACK_MATERIALS
+
+
+def test_filament_commands():
+    assert filament.purge_temperature(PETG, PLA) == 240          # PETG must melt, PLA allows 240
+    assert filament.purge_temperature(PLA, PETG) == 240
+    hot = profiles.Material("PC", "PC", "X", 280, 260, 290)
+    assert filament.purge_temperature(hot, PLA) == PLA.high      # never too hot for the new one
+    assert filament.unload(PLA).command == {"command": "ams_change_filament", "ams_id": 255, "slot_id": 255,
+                                            "target": 255, "curr_temp": 220, "tar_temp": 220}
+    assert filament.load(PLA, PLA, True).command["ams_id"] == 255
+    assert filament.load(PLA, PLA, False).command["target"] == 254
+
+
+def test_no_filament_change_while_printing_or_changing():
+    action = filament.load(PLA, PLA, True)
+    assert action.possible(parse()) and action.possible(parse(gcode_state="FAILED"))
+    assert not action.possible(parse(gcode_state="RUNNING")) and not action.possible(parse(gcode_state="PAUSE"))
+    assert not action.possible(parse(ams_status=0x102)) and action.successful(parse(ams_status=0x102))
+    assert action.possible(parse(ams_status=768))                # idle value of a real A1 mini
+    assert not filament.NOZZLE_OFF.possible(parse(gcode_state="PAUSE"))
+
+
+def test_job_waits_for_start_and_notices_standstill():
+    clock = Clock()
+    job = filament.Job("load", PLA, clock)
+    assert not job.ended(parse())                                # not started yet
+    assert not job.ended(parse(ams_status=0x102))
+    clock.now = filament.STEP_SECONDS + 1
+    assert not job.ended(parse(ams_status=0x106, print_error=0x07FF8007))
+    assert not job.overdue()
+    clock.now *= 3
+    assert job.overdue() and not job.overdue()
+    assert job.ended(parse())
+    assert job.result(parse()) == "loaded" and job.result(parse(hw_switch_state=0)) == "load_failed"
+
+
+def test_every_change_text_exists():
+    texts = i18n.load("de")
+    assert all(f"change.step.{step}" in texts for step in status.CHANGE_STEPS)
+    assert all(f"control.not_now.{name}" in texts and f"control.sent.{name}" in texts
+               for name in ("load", "unload", "abort_change"))
+    assert all(f"change.result.{result}" in texts
+               for result in ("loaded", "load_failed", "unloaded", "unload_failed", "aborted"))
+    assert "Unbekannt" not in status.summary(parse(ams_status=0x1FF))

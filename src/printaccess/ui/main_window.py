@@ -1,4 +1,5 @@
 """Main window: a status list, a history list and a menu. Native controls only."""
+import threading
 import time
 
 import wx
@@ -6,14 +7,18 @@ import wx.adv
 
 from .. import __version__, announce
 from ..i18n import t
-from ..printer import control, credentials, status
+from ..printer import control, credentials, filament, status
 from ..printer.connection import PrinterConnection
 from ..printer.models import tested_name
 from ..printer.simulator import PracticePrinter
+from ..profiles import FALLBACK_MATERIALS, Library
 from .announcement_test import AnnouncementTestDialog
+from .filament_dialog import FilamentDialog
 
 HISTORY_LIMIT = 500
 CHECK_MS = 1000
+NAVIGATION_KEYS = (wx.WXK_UP, wx.WXK_DOWN, wx.WXK_LEFT, wx.WXK_RIGHT, wx.WXK_HOME, wx.WXK_END,
+                   wx.WXK_PAGEUP, wx.WXK_PAGEDOWN)
 
 
 class MainWindow(wx.Frame):
@@ -22,7 +27,10 @@ class MainWindow(wx.Frame):
         self.connection = None
         self.controller = None
         self.status = None
+        self.job = None          # filament change started by this app
         self._untested_accepted = False
+        self.library = Library()
+        threading.Thread(target=self.library.preload, daemon=True).start()   # reads thousands of files
         self._build_menu()
 
         panel = wx.Panel(self)
@@ -31,6 +39,9 @@ class MainWindow(wx.Frame):
         sizer.Add(wx.StaticText(panel, label=t("main.status")), 0, wx.LEFT | wx.TOP, 8)
         self.status_list = wx.ListBox(panel, choices=[t("main.not_connected")])
         self.status_list.SetSelection(0)
+        self.lines = self.status_list.GetStrings()
+        self.status_list.Bind(wx.EVT_KEY_DOWN, self._on_list_key)
+        self.status_list.Bind(wx.EVT_KILL_FOCUS, self._on_list_left)
         sizer.Add(self.status_list, 1, wx.EXPAND | wx.ALL, 8)
         sizer.Add(wx.StaticText(panel, label=t("main.history")), 0, wx.LEFT, 8)
         self.history = wx.ListBox(panel)
@@ -50,6 +61,7 @@ class MainWindow(wx.Frame):
                               ("menu.exit", self.Close))),
             ("menu.print", (("menu.pause", self.pause), ("menu.resume", self.resume),
                             ("menu.answer", self.answer), ("menu.cancel", self.cancel))),
+            ("menu.filament", (("menu.load", self.load_filament), ("menu.unload", self.unload_filament))),
             ("menu.help", (("menu.test", self.test_announcements), ("menu.about", self.about))),
         ):
             menu = wx.Menu()
@@ -130,7 +142,7 @@ class MainWindow(wx.Frame):
 
     def _drop_connection(self):
         connection, self.connection, self.status = self.connection, None, None
-        self.controller, self._untested_accepted = None, False
+        self.controller, self.job, self._untested_accepted = None, None, False
         if connection:
             connection.close()
 
@@ -143,19 +155,26 @@ class MainWindow(wx.Frame):
         old, self.status = self.status, status.parse(raw, self.connection.serial)
         self.controller.on_status(self.status)
         news = status.changes(old, self.status)
-        # Do not change lines under the user's fingers just because a temperature moved.
-        if news or not self.status_list.HasFocus():
-            self._show_status()
+        self._show_status()
         self.say(*news)
+        if self.job and self.job.ended(self.status):
+            self._finish_filament()
 
     def _on_reply(self, reply):
         problem = self.controller.on_reply(reply)
         if problem:
             self.say(t(problem))
+            if self.job and not self.job.started:
+                self.job = None
 
     def _check_overdue(self):
-        if self.controller and self.controller.overdue():
-            self.say(t("control.overdue"))
+        action = self.controller and self.controller.overdue()
+        if action:
+            self.say(t("control.overdue.nozzle_off" if action is filament.NOZZLE_OFF else "control.overdue"))
+            if self.job and not self.job.started:
+                self.job = None
+        if self.job and self.job.overdue():
+            self.say(t("change.overdue"))
 
     def _on_problem(self, key):
         self.status = None
@@ -166,17 +185,35 @@ class MainWindow(wx.Frame):
         self._set_lines(status.lines(self.status))
 
     def _set_lines(self, lines):
-        """Change only what differs, so that the selection and the reading position stay."""
-        box = self.status_list
+        self.lines = lines
+        self._refresh_lines(keep_selected=self.status_list.HasFocus())
+
+    def _refresh_lines(self, keep_selected):
+        """Change only what differs, so that the reading position stays.
+
+        Every change of the selected line makes the screen reader speak it, in between our own
+        announcements. While the user is in the list this line waits until the next arrow key.
+        """
+        box, lines = self.status_list, self.lines
+        kept = box.GetSelection() if keep_selected else wx.NOT_FOUND
         for index, line in enumerate(lines):
             if index >= box.GetCount():
                 box.Append(line)
-            elif box.GetString(index) != line:
+            elif index != kept and box.GetString(index) != line:
                 box.SetString(index, line)
         while box.GetCount() > len(lines):
             box.Delete(box.GetCount() - 1)
         if box.GetSelection() == wx.NOT_FOUND:
             box.SetSelection(0)
+
+    def _on_list_key(self, event):
+        event.Skip()
+        if event.GetKeyCode() in NAVIGATION_KEYS:
+            wx.CallAfter(lambda: self and self._refresh_lines(keep_selected=False))
+
+    def _on_list_left(self, event):
+        event.Skip()
+        wx.CallAfter(lambda: self and self._refresh_lines(keep_selected=self.status_list.HasFocus()))
 
     # --- control ------------------------------------------------------------
 
@@ -190,6 +227,9 @@ class MainWindow(wx.Frame):
         self._act(control.RESUME, lambda: self._confirm("resume"))
 
     def cancel(self):
+        if self.status and filament.ABORT_CHANGE.possible(self.status):
+            self._abort_filament()
+            return
         self._act(control.CANCEL, lambda: self._confirm("cancel", job=self.status.job or t("ask.unnamed_job")))
 
     def answer(self):
@@ -204,31 +244,88 @@ class MainWindow(wx.Frame):
         else:
             self.speak(t("control.nothing_to_answer") if self.status else t("control.no_printer"))
 
+    # --- filament -------------------------------------------------------------
+
+    def _choose_materials(self, kind):
+        """(old, new) or None"""
+        printer = self.library.printer_name(self.connection.model_id, self.status.nozzle_diameter)
+        with FilamentDialog(self, kind, self.library.materials(printer), self.status.loaded_type) as dialog:
+            return dialog.choice() if dialog.ShowModal() == wx.ID_OK else None
+
+    def unload_filament(self):
+        # Material does not matter for this check
+        if not self._possible(filament.unload(FALLBACK_MATERIALS[0])):
+            return
+        chosen = self._choose_materials("unload")
+        if chosen:
+            old, _new = chosen
+            if self._act(filament.unload(old), lambda: self._confirm("unload", temperature=old.hot)):
+                self.job = filament.Job("unload", old)
+
+    def load_filament(self):
+        if not self._possible(filament.load(*FALLBACK_MATERIALS, True)):
+            return
+        chosen = self._choose_materials("load")
+        if chosen and self.status:
+            old, new = chosen
+            action = filament.load(old, new, self.status.new_protocol)
+            temperature = filament.purge_temperature(old, new)
+            if self._act(action, lambda: self._confirm("load", name=new.label, temperature=temperature)):
+                self.job = filament.Job("load", new)
+
+    def _finish_filament(self):
+        job, self.job = self.job, None
+        result = job.result(self.status)
+        self.say(t(f"change.result.{result}"))
+        try:
+            if result == "loaded":
+                self.connection.send(filament.material_command(job.material))
+            if filament.NOZZLE_OFF.possible(self.status) and not filament.NOZZLE_OFF.successful(self.status):
+                self.controller.start(filament.NOZZLE_OFF)
+        except control.NotConnected:
+            self.say(t("control.overdue.nozzle_off"))
+
+    def _abort_filament(self):
+        if self._act(filament.ABORT_CHANGE, lambda: self._confirm("abort_change")):
+            if self.job:
+                self.job.aborted = True
+            try:
+                self.controller.start(filament.NOZZLE_OFF)
+            except control.NotConnected:
+                self.say(t("control.overdue.nozzle_off"))
+
+    # --- sending ----------------------------------------------------------------
+
     def _act(self, action, confirm=None):
-        """Check, warn, check again (the printer goes on while a question is open), send."""
+        """Check, warn, check again (the printer goes on while a question is open), send. True if sent."""
         connection = self.connection
         if not self._possible(action):
-            return
+            return False
         if not self.status.tested and not self._untested_accepted:
             if not self._confirm("untested"):
-                return
+                return False
             self._untested_accepted = connection is self.connection
         if confirm and not (self._possible(action) and confirm()):
-            return
+            return False
         if connection is not self.connection or not self._possible(action):
-            return
+            return False
         try:
             self.controller.start(action)
         except control.NotConnected:
             self.say(t("control.no_printer"))
-            return
+            return False
         self.say(t(f"control.sent.{action.name}"))
+        return True
 
     def _possible(self, action):
         if self.status is None:
             self.speak(t("control.no_printer"))
+        elif self.job and action.name in ("load", "unload"):   # also between sending and the first step
+            self.speak(t("control.not_now.changing"))
         elif action.possible(self.status):
             return True
+        elif self.status.change_step is not None:
+            self.speak(t("control.not_now.changing"))
         elif action.code:
             self.speak(t("control.already_answered"))
         else:
@@ -259,6 +356,9 @@ class MainWindow(wx.Frame):
         wx.MessageBox(t("app.about", version=__version__), t("app.about_title"), wx.OK | wx.ICON_INFORMATION, self)
 
     def _on_close(self, event):
+        if self.job and event.CanVeto() and not self._confirm("quit"):
+            event.Veto()
+            return
         self.timer.Stop()
         self._drop_connection()
         event.Skip()

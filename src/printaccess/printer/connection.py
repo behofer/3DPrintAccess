@@ -29,17 +29,17 @@ def tls_context():
 
 
 def parse_announcement(data):
-    """(serial, address) from the printer's UDP announcement."""
+    """(serial, address, model id) from the printer's UDP announcement."""
     head = {}
     for line in data.decode(errors="replace").splitlines():
         key, separator, value = line.partition(":")
         if separator:
             head[key.strip().lower()] = value.strip()
-    return head.get("usn"), head.get("location")
+    return head.get("usn"), head.get("location"), head.get("devmodel.bambu.com")
 
 
 def find_address(serial, stop, seconds=DISCOVERY_SECONDS):
-    """Wait for the announcement of this printer. None if it does not show up."""
+    """(address, model id) of this printer as soon as it announces itself, otherwise (None, None)."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("", DISCOVERY_PORT))
@@ -50,10 +50,10 @@ def find_address(serial, stop, seconds=DISCOVERY_SECONDS):
                 data, sender = listener.recvfrom(4096)
             except TimeoutError:
                 continue
-            found, address = parse_announcement(data)
+            found, address, model_id = parse_announcement(data)
             if found == serial:
-                return address or sender[0]
-    return None
+                return address or sender[0], model_id
+    return None, None
 
 
 class PrinterConnection:
@@ -61,6 +61,7 @@ class PrinterConnection:
 
     def __init__(self, credentials, on_report, on_reply, on_problem):
         self.serial = credentials.serial
+        self.model_id = None       # known after the printer has been found
         self._code = credentials.access_code
         self._on_report, self._on_reply, self._on_problem = on_report, on_reply, on_problem
         self._raw = {}
@@ -99,7 +100,7 @@ class PrinterConnection:
 
     def _run(self):
         try:
-            address = find_address(self.serial, self._stop)
+            address, self.model_id = find_address(self.serial, self._stop)
             if not address:
                 self._problem("error.printer_not_found")
                 return
