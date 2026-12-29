@@ -11,6 +11,7 @@ import time
 
 import paho.mqtt.client as mqtt
 
+from .camera import snapshot
 from .control import NotConnected
 from .status import merge
 from .upload import upload
@@ -99,6 +100,10 @@ class PrinterConnection:
     def upload(self, file, name):
         """Copy a file to the printer. Blocks; raises UploadError."""
         upload(self._address, self._code, tls_context(), file, name)
+
+    def snapshot(self):
+        """JPEG from the camera. Blocks; raises CameraError."""
+        return snapshot(self._address, self._code, tls_context())
 
     def _problem(self, key):
         if not self._stop.is_set():

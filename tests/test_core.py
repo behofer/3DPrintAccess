@@ -41,14 +41,20 @@ def test_languages_have_same_keys_and_placeholders():
 
 def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
-    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print)\.[\w.]+)"', code))
+    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print|vision|question)\.[\w.]+)"', code))
     assert len(used) > 40
     files = {"filament.json"}
     assert used - files - i18n.load("de").keys() == set()
 
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
-@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.model", "menu.filament", "menu.help"),
+@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.model", "menu.filament",
+                                       "menu.camera", "menu.help"), ("menu.describe", "menu.vision"),
+                                      ("vision.key", "vision.model", "vision.address", "vision.crop", "vision.save",
+                                       "button.cancel"),
+                                      ("vision.key_saved", "vision.model", "vision.address", "vision.crop",
+                                       "vision.save", "button.cancel"),
+                                      ("vision.description", "vision.save_picture", "button.close"),
                                       ("menu.load", "menu.unload"), ("menu.slice", "menu.print_file"),
                                       ("result.list", "result.print", "result.save", "button.close"),
                                       ("slice.printer", "slice.process", "slice.filament", "slice.layer_height",
@@ -106,7 +112,8 @@ def test_only_changes_are_announced():
     question = parse(gcode_state="PAUSE", print_error=134184967)
     assert status.changes(first, warmer) == []
     assert status.changes(warmer, question)[0] == "Druck ist pausiert."
-    assert "07FF8007" in status.changes(warmer, question)[1]
+    assert "Kommt Filament" in status.changes(warmer, question)[1]
+    assert "0300806F" in status.changes(first, parse(gcode_state="RUNNING", print_error=0x0300806F))[0]
     assert status.changes(question, first)[-1] == "Die Meldung am Drucker ist erledigt."
 
 
@@ -249,6 +256,7 @@ def test_every_action_and_hint_has_texts():
         assert f"control.sent.{action.name}" in texts
         assert action.code or f"control.not_now.{action.name}" in texts
     assert all(f"hint.{code}" in texts for code in status.HINTS)
+    assert all(f"question.{code}" in texts for code in control.ANSWERABLE)
 
 
 class Clock:

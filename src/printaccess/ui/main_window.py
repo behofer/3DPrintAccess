@@ -7,9 +7,10 @@ from pathlib import Path
 import wx
 import wx.adv
 
-from .. import __version__, announce, slicing
+from .. import __version__, announce, slicing, vision
 from ..i18n import number, t
 from ..printer import control, credentials, filament, status
+from ..printer.camera import CameraError
 from ..printer.connection import PrinterConnection
 from ..printer.models import tested_name
 from ..printer.simulator import PracticePrinter
@@ -19,9 +20,11 @@ from ..profiles import FALLBACK_MATERIALS, Library
 from .announcement_test import AnnouncementTestDialog
 from .filament_dialog import FilamentDialog
 from .slice_dialog import PRINT, SAVE, ResultDialog, SliceDialog
+from .vision_dialogs import DescriptionDialog, VisionSettingsDialog, crop
 
 HISTORY_LIMIT = 500
 CHECK_MS = 1000
+QUESTION_DELAY_MS = 400     # let the announcement start before the window opens
 NAVIGATION_KEYS = (wx.WXK_UP, wx.WXK_DOWN, wx.WXK_LEFT, wx.WXK_RIGHT, wx.WXK_HOME, wx.WXK_END,
                    wx.WXK_PAGEUP, wx.WXK_PAGEDOWN)
 
@@ -33,6 +36,8 @@ class MainWindow(wx.Frame):
         self.controller = None
         self.status = None
         self.job = None          # filament change started by this app
+        self.asking = False      # a question to the user is open
+        self.unasked = None      # code of a printer question that still has to be shown
         self.busy = None         # text of a running background task (slicing, copying)
         self._untested_accepted = False
         self.library = Library()
@@ -55,6 +60,7 @@ class MainWindow(wx.Frame):
         panel.SetSizer(sizer)
         self.status_list.SetFocus()
         self.Bind(wx.EVT_CLOSE, self._on_close)
+        self.Bind(wx.EVT_ACTIVATE, self._on_activate)
         self.timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, lambda _event: self._check_overdue(), self.timer)
         self.timer.Start(CHECK_MS)
@@ -69,6 +75,7 @@ class MainWindow(wx.Frame):
                             ("menu.answer", self.answer), ("menu.cancel", self.cancel))),
             ("menu.model", (("menu.slice", self.slice_model), ("menu.print_file", self.print_sliced_file))),
             ("menu.filament", (("menu.load", self.load_filament), ("menu.unload", self.unload_filament))),
+            ("menu.camera", (("menu.describe", self.describe_picture), ("menu.vision", self.set_up_vision))),
             ("menu.help", (("menu.test", self.test_announcements), ("menu.about", self.about))),
         ):
             menu = wx.Menu()
@@ -166,6 +173,30 @@ class MainWindow(wx.Frame):
         self.say(*news)
         if self.job and self.job.ended(self.status):
             self._finish_filament()
+        self._notice_question(old)
+
+    def _notice_question(self, old):
+        """Open the question of the printer by itself, as soon as the user is in this app."""
+        known = old.codes if old else ()
+        for code in self.status.codes:
+            if code in control.ANSWERABLE and code not in known:
+                self.unasked = code
+        if self.unasked not in self.status.codes:
+            self.unasked = None
+        if self.unasked and announce.app_in_foreground():
+            wx.CallLater(QUESTION_DELAY_MS, self._show_question)
+
+    def _on_activate(self, event):
+        event.Skip()
+        if event.GetActive() and self.unasked:
+            wx.CallLater(QUESTION_DELAY_MS, self._show_question)
+
+    def _show_question(self):
+        """Only if the user is in the main window: never on top of another dialog."""
+        if not self or not self.unasked or self.asking or not self.IsEnabled() or not announce.app_in_foreground():
+            return
+        self.unasked = None
+        self.answer()
 
     def _on_reply(self, reply):
         problem = self.controller.on_reply(reply)
@@ -240,6 +271,7 @@ class MainWindow(wx.Frame):
         self._act(control.CANCEL, lambda: self._confirm("cancel", job=self.status.job or t("ask.unnamed_job")))
 
     def answer(self):
+        self.unasked = None
         codes = self.status.codes if self.status else ()
         if control.FILAMENT_VISIBLE in codes:
             choice = self._ask(t("ask.filament.text"), t("ask.filament.yes"), t("ask.filament.no"),
@@ -307,9 +339,11 @@ class MainWindow(wx.Frame):
         def run():
             try:
                 result = work()
-            except slicing.SliceError as error:
+            except (slicing.SliceError, vision.VisionError) as error:
                 key, values = error.args
                 wx.CallAfter(lambda: self and finish(lambda: self._show_error(t(key, **values))))
+            except CameraError:
+                wx.CallAfter(lambda: self and finish(lambda: self.say(t("vision.error.camera"))))
             except UploadError:
                 wx.CallAfter(lambda: self and finish(lambda: self.say(t("error.upload"))))
             except Exception:
@@ -511,7 +545,69 @@ class MainWindow(wx.Frame):
                 dialog.SetYesNoCancelLabels(yes, no, later)
             else:
                 dialog.SetOKCancelLabels(yes, no)
-            return dialog.ShowModal()
+            self.asking = True
+            try:
+                return dialog.ShowModal()
+            finally:
+                self.asking = False
+
+    # --- camera -------------------------------------------------------------------
+
+    def set_up_vision(self):
+        with VisionSettingsDialog(self, vision.load_config()) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return False
+        self.say(t("vision.saved"))
+        return True
+
+    def describe_picture(self):
+        if self._is_busy():
+            return
+        if self.status is None:
+            self.speak(t("control.no_printer"))
+            return
+        if not hasattr(self.connection, "snapshot"):
+            self.speak(t("vision.practice"))
+            return
+        config = vision.load_config()
+        if not config.key and not config.local:
+            if not self.set_up_vision():
+                return
+            config = vision.load_config()
+        if not vision.consent_given(config):
+            if not self._confirm("vision", host=config.host):
+                return
+            vision.remember_consent(config)
+        if self.status is None:
+            self.speak(t("control.no_printer"))
+            return
+        connection, summary = self.connection, status.summary(self.status)
+        question = control.FILAMENT_VISIBLE in self.status.codes
+
+        def work():
+            picture = connection.snapshot()
+            sent = crop(picture) if config.crop else picture
+            return sent, vision.describe(config, sent, summary, question)
+        self._in_background(t("vision.running"), work, self._show_description)
+
+    def _show_description(self, result):
+        picture, text = result
+        # The dialog reads the text itself. From the background only the first sentence is announced.
+        self.say(t("vision.ready") if announce.app_in_foreground() else f"{t('vision.ready')} {text}")
+        with DescriptionDialog(self, text) as dialog:
+            save = dialog.ShowModal() == wx.ID_SAVEAS
+        if not save:
+            return
+        with wx.FileDialog(self, t("vision.save_picture").replace("&", ""), defaultFile="3dprintaccess.jpg",
+                           wildcard="JPEG|*.jpg", style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            target = Path(dialog.GetPath())
+        try:
+            target.write_bytes(picture)
+            self.say(t("result.saved", file=target.name))
+        except OSError as error:
+            self.say(t("error.file", details=error.strerror or "-"))
 
     # --- help and exit --------------------------------------------------------
 

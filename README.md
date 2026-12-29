@@ -19,10 +19,11 @@ Frühe Entwicklung. Das geht schon:
 - Filament auf der externen Spule laden und entladen
 - STL und 3MF mit den Profilen von Bambu Studio slicen. Schichthöhe, Füllung, Wände, Stützen und Rand kannst du ändern, bei STL auch Anzahl und Größe.
 - Geslicte Dateien an den Drucker senden und drucken
+- Auf Wunsch das Kamerabild von einem KI-Modell beschreiben lassen, über OpenRouter oder jeden anderen OpenAI-kompatiblen Dienst, auch lokal
 - Übungsdrucker zum Ausprobieren ohne echtes Gerät
 - Test, welche Ansagen dein Screenreader vorliest
 
-Geplant: Kamerabild durch ein KI-Modell beschreiben lassen.
+Geplant: automatische Prüfung des Kamerabilds, AMS, eigene Profile bearbeiten.
 
 Am echten Drucker erprobt ist bisher nur das Lesen des Status am A1 mini. Steuern, Filamentwechsel und Drucken liefen mit dieser App erst am Übungsdrucker.
 Andere Modelle kannst du ausprobieren, die App warnt dich vorher. Als Screenreader ist nur NVDA getestet.
@@ -38,8 +39,14 @@ python -m venv .venv
 ```
 
 Tasten: Strg+D verbinden, Strg+U Übungsdrucker, F5 Status ansagen, Strg+P pausieren, Strg+R fortsetzen,
-Strg+M Meldung beantworten, Strg+Umschalt+X abbrechen,
-Strg+L Filament laden, Strg+E Filament entladen, Strg+O Modell slicen, Strg+G geslicte Datei drucken, Strg+T Ansagen testen.
+Strg+M Meldung beantworten, Strg+Umschalt+A abbrechen,
+Strg+L Filament laden, Strg+E Filament entladen, Strg+O Modell slicen, Strg+G geslicte Datei drucken,
+Strg+B Kamerabild beschreiben, Strg+T Ansagen testen.
+
+## Datenschutz
+
+Zugangscode und Seriennummer liest die App aus Bambu Studio und speichert sie nicht. Der API-Schlüssel liegt im Anmeldeinformationsspeicher von Windows.
+Ein Kamerabild verlässt deinen Rechner nur, wenn du eine Beschreibung anforderst und dem Dienst einmal zugestimmt hast.
 
 ## Lizenz
 
@@ -67,10 +74,11 @@ Early development. This already works:
 - Load and unload filament on the external spool
 - Slice STL and 3MF with the profiles of Bambu Studio. You can change layer height, infill, walls, supports and brim, for STL also count and size.
 - Send sliced files to the printer and print them
+- On request, have an AI model describe the camera picture, through OpenRouter or any other OpenAI compatible service, also a local one
 - Practice printer to try the app without real hardware
 - A test that shows which announcements your screen reader speaks
 
-Planned: have an AI model describe the camera image.
+Planned: automatic check of the camera picture, AMS, editing own profiles.
 
 So far only reading the status of an A1 mini has been tried on a real printer. Controlling, changing filament and printing have only been tried on the practice printer.
 You are welcome to try other models, the app warns you first. NVDA is the only screen reader tested.
@@ -86,8 +94,14 @@ python -m venv .venv
 ```
 
 Keys: Ctrl+D connect, Ctrl+U practice printer, F5 speak status, Ctrl+P pause, Ctrl+R resume,
-Ctrl+M answer message, Ctrl+Shift+X cancel,
-Ctrl+L load filament, Ctrl+E unload filament, Ctrl+O slice a model, Ctrl+G print a sliced file, Ctrl+T test announcements.
+Ctrl+M answer message, Ctrl+Shift+A cancel,
+Ctrl+L load filament, Ctrl+E unload filament, Ctrl+O slice a model, Ctrl+G print a sliced file,
+Ctrl+B describe the camera picture, Ctrl+T test announcements.
+
+## Privacy
+
+The app reads access code and serial number from Bambu Studio and does not store them. The API key is kept in the Windows Credential Manager.
+A camera picture only leaves your computer when you ask for a description and have agreed to the service once.
 
 ## License
 

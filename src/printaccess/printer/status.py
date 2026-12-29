@@ -110,6 +110,8 @@ HINTS = ("07FF8003", "07FF8010", "07FF8011")
 
 
 def message_text(code, device):
+    if code in ANSWERABLE:   # the text of Bambu Studio mentions buttons that have other names here
+        return t(f"question.{code}")
     text = messages.lookup(code, language(), device)
     return t("message.known", text=text, code=code) if text else t("message.unknown", code=code)
 

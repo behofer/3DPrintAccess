@@ -1,5 +1,6 @@
 """Real windows, shown without taking the focus, checked from outside through UI Automation."""
 import ctypes
+import io
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,13 +11,14 @@ import pytest
 import wx
 import wx.adv
 
-from printaccess import announce, i18n, settings, slicing
+from printaccess import announce, i18n, settings, slicing, vision
 from printaccess.printer import control, simulator
 from printaccess.profiles import FALLBACK_MATERIALS, Library
 from printaccess.ui import main_window
 from printaccess.ui.announcement_test import AnnouncementTestDialog
 from printaccess.ui.filament_dialog import FilamentDialog
 from printaccess.ui.slice_dialog import SliceDialog
+from printaccess.ui.vision_dialogs import VisionSettingsDialog
 from samples import PRINTER, make_library, make_sliced
 
 
@@ -302,6 +304,88 @@ def test_slice_dialog(window, monkeypatch):
     for control_, key in ((dialog.process, "slice.process"), (dialog.infill, "slice.infill"),
                           (dialog.scale, "slice.scale")):
         assert accessible_name(control_).rstrip(":") == i18n.t(key).replace("&", "").rstrip(":")
+    dialog.Destroy()
+
+
+def test_question_opens_by_itself_once(window, link, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wx, "CallLater", lambda _delay, action: calls.append(action))
+    link.answers = [wx.ID_CANCEL, wx.ID_YES]
+    link.tick(7)
+    assert set(calls) == {window._show_question}   # tried with every report until it was shown
+    calls.clear()
+    window.asking = True
+    window._show_question()
+    assert not link.asked                       # never on top of another question
+    window.asking = False
+    window._show_question()
+    window._show_question()
+    assert len(link.asked) == 1                 # "later" is respected
+    link.tick()
+    assert not calls
+
+
+def test_question_waits_until_the_user_comes_back(window, link, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wx, "CallLater", lambda _delay, action: calls.append(action))
+    monkeypatch.setattr(announce, "app_in_foreground", lambda: False)
+    monkeypatch.setattr(window, "speak", lambda _text: None)
+    link.tick(7)
+    assert not calls
+    monkeypatch.setattr(announce, "app_in_foreground", lambda: True)
+    window._on_activate(wx.ActivateEvent(wx.wxEVT_ACTIVATE, True))
+    link.answers = [wx.ID_YES]
+    calls[0]()
+    assert link.sent == [("ams_control", "done")]
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    """Never touch the real Windows Credential Manager."""
+    keys = {}
+    monkeypatch.setattr(vision.keyring, "get_password", lambda service, name: keys.get((service, name)))
+    monkeypatch.setattr(vision.keyring, "set_password",
+                        lambda service, name, key: keys.__setitem__((service, name), key))
+    return keys
+
+
+def picture(width=100, height=80):
+    stream = io.BytesIO()
+    wx.Image(width, height).SaveFile(stream, wx.BITMAP_TYPE_JPEG)
+    return stream.getvalue()
+
+
+def test_picture_is_only_sent_after_consent(window, link, vault, monkeypatch):
+    run_now(window, monkeypatch)
+    vision.save_config(vision.Config(vision.DEFAULT_ADDRESS, "m", True, "secret"))
+    link.snapshot, sent, shown = picture, [], []
+    monkeypatch.setattr(vision, "describe", lambda _config, data, *rest: sent.append((data, *rest)) or "Looks good.")
+    monkeypatch.setattr(window, "_show_description", shown.append)
+    link.answers = [wx.ID_CANCEL, wx.ID_OK]
+    window.describe_picture()
+    assert not sent
+    window.describe_picture()
+    window.describe_picture()                   # no second question for the same service
+    assert len(sent) == 2 and len(link.asked) == 2 and "openrouter.ai" in link.asked[0]
+    size = wx.Image(io.BytesIO(sent[0][0])).GetSize()
+    assert size == (70, 68)                     # edges cut off
+    assert sent[0][2] is False and shown[0][1] == "Looks good."
+
+
+def test_practice_printer_has_no_camera(window, link):
+    window.describe_picture()
+    assert window.spoken[-1] == i18n.t("vision.practice")
+
+
+def test_vision_settings(window, vault):
+    old = vision.Config(vision.DEFAULT_ADDRESS, "m", False, "secret")
+    dialog = VisionSettingsDialog(window, old)
+    assert dialog.read() == old                 # empty field keeps the key ...
+    assert dialog.key.GetValue() == ""          # ... which is never shown
+    dialog.address.SetValue("https://example.org/v1")
+    assert dialog.read().key == ""              # a key never goes to another service
+    comtypes.client.GetModule("oleacc.dll")
+    assert accessible_name(dialog.model).rstrip(":") == i18n.t("vision.model").replace("&", "").rstrip(":")
     dialog.Destroy()
 
 
