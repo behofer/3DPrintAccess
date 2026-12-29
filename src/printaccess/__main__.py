@@ -1,11 +1,34 @@
 import argparse
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 
 import wx
 
 from . import i18n
+
+
+PYRAMID = "solid test\n" + "".join(f"vertex {corner}\n" for corner in (
+    "0 0 0", "0 20 0", "20 0 0", "0 0 0", "20 0 0", "0 0 20",
+    "0 0 0", "0 0 20", "0 20 0", "20 0 0", "0 20 0", "0 0 20"))
+
+
+def _test_slicing():
+    """Slice a small pyramid, if Bambu Studio is installed."""
+    from . import slicing
+    from .profiles import Library
+    library = Library()
+    printer = library.printer_name("N1")
+    if not slicing.studio_program().exists() or not printer:
+        return "slicing not tested"
+    machine = library.flat("machine", printer)
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "test.stl"
+        source.write_text(PYRAMID, encoding="ascii")
+        sliced = slicing.run(slicing.Job(source, printer, machine["default_print_profile"],
+                                         library.names("filament", printer)[1][0]), library, Path(folder) / "out")
+        return f"sliced {sliced.layers} layers"
 
 
 def self_test(result):
@@ -29,7 +52,7 @@ def self_test(result):
         backend = type(vision.keyring.get_keyring()).__name__
         if backend != "WinVaultKeyring":
             raise RuntimeError(f"wrong key storage: {backend}")
-        result.write_text(f"OK {__version__} {sys.maxsize.bit_length() + 1} bit", encoding="utf-8")
+        result.write_text(f"OK {__version__} {sys.maxsize.bit_length() + 1} bit, {_test_slicing()}", encoding="utf-8")
         return 0
     except Exception:
         result.write_text(traceback.format_exc(), encoding="utf-8")

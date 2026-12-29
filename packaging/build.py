@@ -39,7 +39,8 @@ def license_texts():
         parts.append(f"{'=' * 70}\n{info['Name']} {package.version}\n"
                      f"License: {info.get('License-Expression') or info.get('License') or 'see text'}\n")
         texts = [file for file in package.files or ()
-                 if re.search(r"licen[cs]e|copying|notice|edl|epl", file.name, re.I) and file.suffix != ".py"]
+                 if re.match(r"licen[cs]e|copying|notice|copyright|edl-v|epl-v", file.name, re.I)
+                 and not file.suffix.startswith(".py")]
         if not texts:
             print("no license text found for", info["Name"])
         parts += [file.locate().read_text(encoding="utf-8", errors="replace") for file in texts]

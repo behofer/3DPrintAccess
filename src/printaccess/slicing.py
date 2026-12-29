@@ -1,8 +1,10 @@
 """Slice with the command line of the installed Bambu Studio and check the result."""
+import ctypes
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
@@ -122,11 +124,18 @@ def inspect(file, expected_parts=None, size=None):
         missing=max(0, (expected_parts or parts) - parts), size=size)
 
 
+def _use_own_libraries():
+    """The packaged program looks for DLLs in its own folder first, and programs it starts inherit that."""
+    if getattr(sys, "frozen", False):
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+
+
 def _call(source, target, folder, bed, arrange):
     """Run Bambu Studio. Returns its error lines."""
     command = [studio_program(), "--debug", "1", "--curr-bed-type", bed, "--arrange", "1" if arrange else "0",
                "--orient", "0", "--load-settings", f"{folder / 'machine.json'};{folder / 'process.json'}",
                "--load-filaments", folder / "filament.json", "--slice", "0", "--export-3mf", target, source]
+    _use_own_libraries()
     try:
         run = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
                              creationflags=subprocess.CREATE_NO_WINDOW)
