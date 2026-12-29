@@ -6,15 +6,17 @@ import wx
 from .. import vision
 from ..i18n import t
 
-CROP_SIDE, CROP_TOP = 0.15, 0.15     # share of the picture that is cut off
+# Share of the picture that is cut off. On the A1 mini the plate starts about 13 percent from the left and reaches
+# the right edge, and the print head is almost at the top. So there is not much to cut without losing the print.
+CROP_LEFT, CROP_TOP = 0.10, 0.05
 
 
 def crop(picture):
-    """Cut off the left, right and upper edge of a JPEG."""
+    """Cut off the left and upper edge of a JPEG."""
     image = wx.Image(io.BytesIO(picture), wx.BITMAP_TYPE_JPEG)
     width, height = image.GetSize()
-    left, top = int(width * CROP_SIDE), int(height * CROP_TOP)
-    part = image.GetSubImage(wx.Rect(left, top, width - 2 * left, height - top))
+    left, top = int(width * CROP_LEFT), int(height * CROP_TOP)
+    part = image.GetSubImage(wx.Rect(left, top, width - left, height - top))
     part.SetOption(wx.IMAGE_OPTION_QUALITY, 90)
     stream = io.BytesIO()
     part.SaveFile(stream, wx.BITMAP_TYPE_JPEG)

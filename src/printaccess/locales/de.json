@@ -253,7 +253,7 @@
   "vision.key_saved": "&Schlüssel (API-Key), leer lassen behält den gespeicherten:",
   "vision.model": "&Modell:",
   "vision.address": "A&dresse des Dienstes:",
-  "vision.crop": "&Ränder des Bildes abschneiden, damit weniger vom Zimmer zu sehen ist",
+  "vision.crop": "Linken und oberen &Rand des Bildes abschneiden. Das Zimmer kann trotzdem zu sehen sein",
   "vision.save": "S&peichern",
   "vision.saved": "KI-Einstellungen gespeichert.",
   "vision.running": "Ich hole ein Bild und lasse es beschreiben.",
@@ -277,5 +277,6 @@
   "vision.error.camera": "Ich bekomme kein Kamerabild. Erprobt ist die Kamera nur am A1 mini.",
   "ask.vision.text": "Kamerabild an {host} senden?\n\nDas Bild geht über das Internet an diesen Dienst und an den Anbieter des Modells. Es kann auch das Zimmer und Menschen darin zeigen. Dazu sende ich den Druckstatus, aber keine Zugangsdaten des Druckers.\n\nGesendet wird nur, wenn du eine Beschreibung anforderst. Ich frage für diesen Dienst nicht noch einmal.",
   "ask.vision.yes": "Bild senden",
-  "ask.vision.no": "Nicht senden"
+  "ask.vision.no": "Nicht senden",
+  "vision.error.timeout": "Die Beschreibung dauert zu lange, ich habe abgebrochen. Ein kleineres Modell ist schneller."
 }

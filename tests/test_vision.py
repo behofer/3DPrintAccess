@@ -1,6 +1,7 @@
 import base64
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -21,6 +22,7 @@ def server():
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             self.server.requests.append((self.path, dict(self.headers), json.loads(body)))
+            time.sleep(self.server.delay)
             code, data, headers = self.server.reply
             self.send_response(code)
             for name, value in headers.items():
@@ -31,6 +33,7 @@ def server():
         def log_message(self, *_args):
             pass
     result = HTTPServer(("127.0.0.1", 0), Handler)
+    result.delay = 0
     result.requests, result.reply = [], (200, {"choices": [{"message": {"content": " Sieht gut aus. "}}]}, {})
     threading.Thread(target=result.serve_forever, daemon=True).start()
     result.config = vision.Config(f"http://127.0.0.1:{result.server_port}/v1", "some/model", False, "secret")
@@ -62,6 +65,25 @@ def test_errors_are_explained(server, reply, key):
         vision.describe(server.config, b"x", "")
     assert error.value.args[0] == key
     assert i18n.t(key, **error.value.args[1]) and len(server.requests) == 1
+
+
+def test_slow_service_is_not_called_unreachable(server, monkeypatch):
+    monkeypatch.setattr(vision, "LOCAL_TIMEOUT_SECONDS", 0.2)
+    server.delay = 1
+    with pytest.raises(vision.VisionError) as error:
+        vision.describe(server.config, b"x", "")
+    assert error.value.args[0] == "vision.error.timeout"
+
+
+def test_thinking_is_only_switched_off_for_local_models(server):
+    def body(address):
+        return vision.request_body(vision.Config(address, "m", False), b"x", "", False)
+    assert body("http://localhost:11434/v1")["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in body(vision.DEFAULT_ADDRESS)
+    server.reply = (400, {}, {})                # a server that does not know the value
+    with pytest.raises(vision.VisionError):
+        vision.describe(server.config, b"x", "")
+    assert ["reasoning_effort" in request[2] for request in server.requests] == [True, False]
 
 
 def test_unreachable_service():

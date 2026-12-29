@@ -20,6 +20,7 @@ DEFAULT_ADDRESS = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "anthropic/claude-opus-5.6"
 KEY_SERVICE = "3DPrintAccess"
 TIMEOUT_SECONDS = 120
+LOCAL_TIMEOUT_SECONDS = 600     # without a graphics card a local model needs minutes
 MAX_TOKENS = 4000          # some models think first, and that counts too
 
 PROMPT = """You describe a camera picture of a 3D printer to a blind person. Answer in {language}, in short, \
@@ -119,7 +120,9 @@ def request_body(config, picture, status_text, filament_question):
     prompt = PROMPT.format(language={"de": "German", "en": "English"}[language()], status=status_text,
                            question=FILAMENT_QUESTION if filament_question else "")
     url = "data:image/jpeg;base64," + base64.b64encode(picture).decode()
-    return {"model": config.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": [
+    # Without a graphics card, thinking takes minutes and hardly improves a short description.
+    extra = {"reasoning_effort": "none"} if config.local else {}
+    return {**extra, "model": config.model, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": url}}]}]}
 
 
@@ -130,25 +133,37 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def describe(config, picture, status_text, filament_question=False):
-    """Description as text. Blocks; raises VisionError."""
+def _is_timeout(error):
+    return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+
+
+def _ask(config, body):
+    """The answer of the service as JSON."""
     request = urllib.request.Request(
-        config.address.rstrip("/") + "/chat/completions",
-        json.dumps(request_body(config, picture, status_text, filament_question)).encode(),
+        config.address.rstrip("/") + "/chat/completions", json.dumps(body).encode(),
         {"Content-Type": "application/json", "User-Agent": "3DPrintAccess",
          **({"Authorization": f"Bearer {config.key}"} if config.key else {})})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
-            answer = json.load(response)
+        with urllib.request.build_opener(_NoRedirect).open(
+                request, timeout=LOCAL_TIMEOUT_SECONDS if config.local else TIMEOUT_SECONDS) as response:
+            return json.load(response)
     except urllib.error.HTTPError as error:
+        if error.code == 400 and "reasoning_effort" in body:   # not every local server knows this value
+            return _ask(config, {key: value for key, value in body.items() if key != "reasoning_effort"})
         known = {401: "key", 402: "credit", 403: "key", 404: "model", 429: "busy"}
         if error.code in known:
             raise VisionError(f"vision.error.{known[error.code]}", {}) from None
         raise VisionError("vision.error.http", {"code": error.code}) from None
     except ValueError:
         raise VisionError("vision.error.answer", {}) from None
-    except OSError:   # includes timeouts and unknown hosts
-        raise VisionError("vision.error.network", {"host": config.host}) from None
+    except OSError as error:
+        key = "vision.error.timeout" if _is_timeout(error) else "vision.error.network"
+        raise VisionError(key, {"host": config.host}) from None
+
+
+def describe(config, picture, status_text, filament_question=False):
+    """Description as text. Blocks; raises VisionError."""
+    answer = _ask(config, request_body(config, picture, status_text, filament_question))
     try:
         text = answer["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, TypeError, AttributeError):

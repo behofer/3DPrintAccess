@@ -253,7 +253,7 @@
   "vision.key_saved": "API &key, leave empty to keep the saved one:",
   "vision.model": "&Model:",
   "vision.address": "&Address of the service:",
-  "vision.crop": "Cut off the &edges of the picture, so that less of the room is visible",
+  "vision.crop": "Cut off the left and upper &edge of the picture. The room may still be visible",
   "vision.save": "&Save",
   "vision.saved": "AI settings saved.",
   "vision.running": "Getting a picture and having it described.",
@@ -277,5 +277,6 @@
   "vision.error.camera": "I get no camera picture. The camera has only been tried on the A1 mini.",
   "ask.vision.text": "Send the camera picture to {host}?\n\nThe picture goes over the internet to this service and to the provider of the model. It may also show the room and people in it. I also send the print status, but no access data of the printer.\n\nPictures are only sent when you ask for a description. I will not ask again for this service.",
   "ask.vision.yes": "Send picture",
-  "ask.vision.no": "Do not send"
+  "ask.vision.no": "Do not send",
+  "vision.error.timeout": "The description takes too long, I stopped. A smaller model is faster."
 }

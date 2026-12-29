@@ -368,7 +368,7 @@ def test_picture_is_only_sent_after_consent(window, link, vault, monkeypatch):
     window.describe_picture()                   # no second question for the same service
     assert len(sent) == 2 and len(link.asked) == 2 and "openrouter.ai" in link.asked[0]
     size = wx.Image(io.BytesIO(sent[0][0])).GetSize()
-    assert size == (70, 68)                     # edges cut off
+    assert size == (90, 76)                     # edges cut off
     assert sent[0][2] is False and shown[0][1] == "Looks good."
 
 
