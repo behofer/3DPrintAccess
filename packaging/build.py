@@ -70,7 +70,7 @@ def main():
     bits = "x64" if sys.maxsize > 2**32 else "x86"
     archive = Path(shutil.make_archive(dist / f"{NAME}-{__version__}-windows-{bits}", "zip", dist, NAME))
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{checksum}  {archive.name}\n", encoding="utf-8")
+    archive.with_suffix(".zip.sha256").write_text(f"{checksum}  {archive.name}\n", encoding="utf-8", newline="\n")
     print(archive.name, round(archive.stat().st_size / 1e6, 1), "MB", checksum)
 
 
