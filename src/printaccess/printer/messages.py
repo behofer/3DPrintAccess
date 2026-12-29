@@ -3,16 +3,13 @@
 We do not ship these texts. The files in %APPDATA% are newer than the ones in the program folder.
 """
 import json
-import os
 from functools import lru_cache
-from pathlib import Path
 
-from .credentials import studio_folder
+from .credentials import studio_folder, studio_program_folder
 
 
 def folders():
-    program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-    return (studio_folder() / "hms", program_files / "Bambu Studio" / "resources" / "hms")
+    return studio_folder() / "hms", studio_program_folder() / "resources" / "hms"
 
 
 @lru_cache(maxsize=None)

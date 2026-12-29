@@ -1,19 +1,24 @@
 """Main window: a status list, a history list and a menu. Native controls only."""
+import shutil
 import threading
 import time
+from pathlib import Path
 
 import wx
 import wx.adv
 
-from .. import __version__, announce
-from ..i18n import t
+from .. import __version__, announce, slicing
+from ..i18n import number, t
 from ..printer import control, credentials, filament, status
 from ..printer.connection import PrinterConnection
 from ..printer.models import tested_name
 from ..printer.simulator import PracticePrinter
+from ..printer.start import remote_name, start_action
+from ..printer.upload import UploadError
 from ..profiles import FALLBACK_MATERIALS, Library
 from .announcement_test import AnnouncementTestDialog
 from .filament_dialog import FilamentDialog
+from .slice_dialog import PRINT, SAVE, ResultDialog, SliceDialog
 
 HISTORY_LIMIT = 500
 CHECK_MS = 1000
@@ -28,6 +33,7 @@ class MainWindow(wx.Frame):
         self.controller = None
         self.status = None
         self.job = None          # filament change started by this app
+        self.busy = None         # text of a running background task (slicing, copying)
         self._untested_accepted = False
         self.library = Library()
         threading.Thread(target=self.library.preload, daemon=True).start()   # reads thousands of files
@@ -61,6 +67,7 @@ class MainWindow(wx.Frame):
                               ("menu.exit", self.Close))),
             ("menu.print", (("menu.pause", self.pause), ("menu.resume", self.resume),
                             ("menu.answer", self.answer), ("menu.cancel", self.cancel))),
+            ("menu.model", (("menu.slice", self.slice_model), ("menu.print_file", self.print_sliced_file))),
             ("menu.filament", (("menu.load", self.load_filament), ("menu.unload", self.unload_filament))),
             ("menu.help", (("menu.test", self.test_announcements), ("menu.about", self.about))),
         ):
@@ -248,8 +255,7 @@ class MainWindow(wx.Frame):
 
     def _choose_materials(self, kind):
         """(old, new) or None"""
-        printer = self.library.printer_name(self.connection.model_id, self.status.nozzle_diameter)
-        with FilamentDialog(self, kind, self.library.materials(printer), self.status.loaded_type) as dialog:
+        with FilamentDialog(self, kind, self.library.materials(self._printer_profile()), self.status.loaded_type) as dialog:
             return dialog.choice() if dialog.ShowModal() == wx.ID_OK else None
 
     def unload_filament(self):
@@ -294,6 +300,160 @@ class MainWindow(wx.Frame):
             except control.NotConnected:
                 self.say(t("control.overdue.nozzle_off"))
 
+    # --- slicing and printing -----------------------------------------------------
+
+    def _in_background(self, busy, work, done):
+        """Run work() on a thread, then done(result) here. Expected errors become announcements."""
+        def run():
+            try:
+                result = work()
+            except slicing.SliceError as error:
+                key, values = error.args
+                wx.CallAfter(lambda: self and finish(lambda: self._show_error(t(key, **values))))
+            except UploadError:
+                wx.CallAfter(lambda: self and finish(lambda: self.say(t("error.upload"))))
+            except Exception:
+                wx.CallAfter(lambda: self and finish(lambda: self.say(t("error.unexpected"))))
+                raise
+            else:
+                wx.CallAfter(lambda: self and finish(lambda: done(result)))
+
+        def finish(action):
+            self.busy = None
+            action()
+        self.busy = busy
+        self.say(busy)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _is_busy(self):
+        if self.busy:
+            self.speak(self.busy)
+        return bool(self.busy)
+
+    def _show_error(self, text):
+        """The first line is spoken and kept, technical details are only in the dialog."""
+        self.say(text.splitlines()[0])
+        wx.MessageBox(text, t("app.name"), wx.OK | wx.ICON_ERROR, self)
+
+    def _choose_file(self, title, pattern):
+        with wx.FileDialog(self, t(title), wildcard=t(pattern),
+                           style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as dialog:
+            return Path(dialog.GetPath()) if dialog.ShowModal() == wx.ID_OK else None
+
+    def _printer_profile(self):
+        """Profile name of the connected printer or None."""
+        if not self.connection or not self.status:
+            return None
+        return self.library.printer_name(self.connection.model_id, self.status.nozzle_diameter)
+
+    def slice_model(self):
+        if self._is_busy():
+            return
+        source = self._choose_file("slice.choose_model", "slice.model_files")
+        if source is None:
+            return
+        with SliceDialog(self, source, self.library, self._printer_profile()) as dialog:
+            job = dialog.job if dialog.ShowModal() == wx.ID_OK else None
+        if job:
+            self._in_background(t("slice.running", file=source.name), lambda: slicing.run(job, self.library),
+                                self._show_result)
+
+    def print_sliced_file(self):
+        if self._is_busy():
+            return
+        file = self._choose_file("print.choose_file", "print.files")
+        if file:
+            self._in_background(t("print.reading", file=file.name), lambda: slicing.inspect(file), self._show_result)
+
+    @staticmethod
+    def result_lines(sliced):
+        """Problems first."""
+        lines = []
+        if sliced.missing:
+            lines.append(t("print.warning", text=t("result.missing", count=sliced.missing)))
+        if sliced.outside:
+            lines.append(t("print.warning", text=t("result.outside")))
+        lines += [t("result.warning", text=text) for text in sliced.warnings]
+        if sliced.minutes is not None:
+            lines.append(t("result.time", duration=status.duration_text(sliced.minutes)))
+        if sliced.grams is not None:
+            lines.append(t("result.weight", grams=number(sliced.grams)))
+        if sliced.layers:
+            lines.append(t("result.layers", layers=sliced.layers))
+        lines.append(t("result.parts", count=sliced.parts))
+        if sliced.size:
+            lines.append(t("result.size", width=number(sliced.size[0]), depth=number(sliced.size[1]),
+                           height=number(sliced.size[2])))
+        if sliced.plates > 1:
+            lines.append(t("result.plates", count=sliced.plates))
+        lines.append(t("result.printer", printer=sliced.printer))
+        lines.append(t("result.filament", type=sliced.filament_type))
+        return lines
+
+    def _show_result(self, sliced):
+        lines = self.result_lines(sliced)
+        self.say(t("result.ready", file=sliced.file.name), lines[0].rstrip(".") + ".")
+        while True:   # after saving, the result is still there to be printed
+            with ResultDialog(self, lines) as dialog:
+                choice = dialog.ShowModal()
+            if choice == SAVE:
+                self._save(sliced.file)
+            else:
+                break
+        if choice == PRINT:
+            self._print(sliced)
+
+    def _save(self, file):
+        with wx.FileDialog(self, t("result.save_title"), defaultFile=file.name, wildcard=t("print.files"),
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            target = Path(dialog.GetPath())
+        try:
+            if target != file:
+                shutil.copyfile(file, target)
+            self.say(t("result.saved", file=target.name))
+        except OSError as error:
+            self.say(t("error.file", details=error.strerror or "-"))
+
+    def print_warnings(self, sliced):
+        """Everything that does not fit together. The user decides anyway."""
+        warnings = []
+        printer = self._printer_profile()
+        if printer and printer != sliced.printer:
+            warnings.append(t("print.wrong_printer", file=sliced.printer, printer=printer))
+        loaded = self.status.loaded_type
+        if loaded and sliced.filament_type and loaded != sliced.filament_type:
+            warnings.append(t("print.wrong_filament", file=sliced.filament_type, loaded=loaded))
+        if self.status.filament_present is False:
+            warnings.append(t("print.no_filament"))
+        if sliced.missing:
+            warnings.append(t("result.missing", count=sliced.missing))
+        if sliced.outside:
+            warnings.append(t("result.outside"))
+        return warnings
+
+    def _print(self, sliced):
+        try:
+            action = start_action(sliced.file)
+        except (OSError, KeyError, ValueError):
+            self.say(t("error.not_sliced"))
+            return
+        if self._is_busy() or not self._possible(action) or not self._accept_untested():
+            return
+        if not self._possible(action):   # the connection may be gone after the warning
+            return
+        warnings = "".join(f"{t('print.warning', text=text)}\n\n" for text in self.print_warnings(sliced))
+        duration = status.duration_text(sliced.minutes) if sliced.minutes is not None else "?"
+        if not self._confirm("start_print", warnings=warnings, job=action.command["subtask_name"], duration=duration):
+            return
+        if not self._possible(action):
+            return
+        connection = self.connection
+        self._in_background(t("print.uploading"),
+                            lambda: connection.upload(sliced.file, remote_name(sliced.file)),
+                            lambda _result: connection is self.connection and self._act(action))
+
     # --- sending ----------------------------------------------------------------
 
     def _act(self, action, confirm=None):
@@ -301,10 +461,8 @@ class MainWindow(wx.Frame):
         connection = self.connection
         if not self._possible(action):
             return False
-        if not self.status.tested and not self._untested_accepted:
-            if not self._confirm("untested"):
-                return False
-            self._untested_accepted = connection is self.connection
+        if not self._accept_untested():
+            return False
         if confirm and not (self._possible(action) and confirm()):
             return False
         if connection is not self.connection or not self._possible(action):
@@ -316,6 +474,15 @@ class MainWindow(wx.Frame):
             return False
         self.say(t(f"control.sent.{action.name}"))
         return True
+
+    def _accept_untested(self):
+        """Warn once per connection. The user decides."""
+        connection = self.connection
+        if not self.status.tested and not self._untested_accepted:
+            if not self._confirm("untested"):
+                return False
+            self._untested_accepted = connection is self.connection
+        return connection is self.connection
 
     def _possible(self, action):
         if self.status is None:

@@ -31,5 +31,11 @@ def language():
     return _language
 
 
+def number(value):
+    """At most one decimal place, with the decimal sign of the language."""
+    text = f"{value:.1f}".removesuffix(".0")
+    return text.replace(".", ",") if _language == "de" else text
+
+
 def t(key, **values):
     return _texts[key].format(**values)

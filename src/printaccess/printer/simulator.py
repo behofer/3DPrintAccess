@@ -94,6 +94,9 @@ class PracticeMachine:
         elif name == "ams_change_filament" and state in FREE and self._change is None:
             first, *self._change = UNLOAD_STEPS if command["target"] == command["slot_id"] else LOAD_STEPS
             self._set(ams_status=0x100 | first, nozzle_target_temper=command["tar_temp"])
+        elif name == "project_file" and state in FREE and self._change is None:
+            self._set(gcode_state="PREPARE", subtask_name=command["subtask_name"], nozzle_temper=25,
+                      nozzle_target_temper=220, bed_target_temper=65)
         elif name == "ams_filament_setting":
             self._set(vt_tray={"tray_type": command["tray_type"]})
         elif name == "gcode_line" and param == "M104 S0\n":
@@ -130,6 +133,9 @@ class PracticePrinter:
         reaction.daemon = True
         reaction.start()
         return number
+
+    def upload(self, file, name):
+        pass
 
     def _report(self):
         with self._lock:

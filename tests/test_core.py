@@ -41,14 +41,19 @@ def test_languages_have_same_keys_and_placeholders():
 
 def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
-    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament)\.[\w.]+)"', code))
+    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print)\.[\w.]+)"', code))
     assert len(used) > 40
-    assert used - i18n.load("de").keys() == set()
+    files = {"filament.json"}
+    assert used - files - i18n.load("de").keys() == set()
 
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
-@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.filament", "menu.help"),
-                                      ("menu.load", "menu.unload"),
+@pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.model", "menu.filament", "menu.help"),
+                                      ("menu.load", "menu.unload"), ("menu.slice", "menu.print_file"),
+                                      ("result.list", "result.print", "result.save", "button.close"),
+                                      ("slice.printer", "slice.process", "slice.filament", "slice.layer_height",
+                                       "slice.infill", "slice.walls", "slice.support", "slice.brim", "slice.count",
+                                       "slice.scale", "slice.start", "button.cancel"),
                                       ("filament.old.load", "filament.new", "filament.next", "button.cancel"),
                                       ("menu.pause", "menu.resume", "menu.answer", "menu.cancel"),
                                       ("test.list", "test.start", "test.heard", "test.partly", "test.not_heard",
@@ -103,6 +108,12 @@ def test_only_changes_are_announced():
     assert status.changes(warmer, question)[0] == "Druck ist pausiert."
     assert "07FF8007" in status.changes(warmer, question)[1]
     assert status.changes(question, first)[-1] == "Die Meldung am Drucker ist erledigt."
+
+
+def test_numbers_follow_the_language():
+    assert [i18n.number(value) for value in (20.0, 2.16)] == ["20", "2,2"]
+    i18n.set_language("en")
+    assert i18n.number(2.16) == "2.2"
 
 
 def test_duration():

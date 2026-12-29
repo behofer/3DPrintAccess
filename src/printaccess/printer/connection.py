@@ -13,6 +13,7 @@ import paho.mqtt.client as mqtt
 
 from .control import NotConnected
 from .status import merge
+from .upload import upload
 
 DISCOVERY_PORT = 2021
 DISCOVERY_SECONDS = 20
@@ -61,6 +62,7 @@ class PrinterConnection:
 
     def __init__(self, credentials, on_report, on_reply, on_problem):
         self.serial = credentials.serial
+        self._address = None
         self.model_id = None       # known after the printer has been found
         self._code = credentials.access_code
         self._on_report, self._on_reply, self._on_problem = on_report, on_reply, on_problem
@@ -94,6 +96,10 @@ class PrinterConnection:
             raise NotConnected
         return number
 
+    def upload(self, file, name):
+        """Copy a file to the printer. Blocks; raises UploadError."""
+        upload(self._address, self._code, tls_context(), file, name)
+
     def _problem(self, key):
         if not self._stop.is_set():
             self._on_problem(key)
@@ -101,6 +107,7 @@ class PrinterConnection:
     def _run(self):
         try:
             address, self.model_id = find_address(self.serial, self._stop)
+            self._address = address
             if not address:
                 self._problem("error.printer_not_found")
                 return

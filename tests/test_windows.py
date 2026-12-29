@@ -1,5 +1,7 @@
 """Real windows, shown without taking the focus, checked from outside through UI Automation."""
 import ctypes
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import comtypes
@@ -8,12 +10,14 @@ import pytest
 import wx
 import wx.adv
 
-from printaccess import announce, i18n
+from printaccess import announce, i18n, settings, slicing
 from printaccess.printer import control, simulator
 from printaccess.profiles import FALLBACK_MATERIALS, Library
 from printaccess.ui import main_window
 from printaccess.ui.announcement_test import AnnouncementTestDialog
 from printaccess.ui.filament_dialog import FilamentDialog
+from printaccess.ui.slice_dialog import SliceDialog
+from samples import PRINTER, make_library, make_sliced
 
 
 @pytest.fixture(scope="module")
@@ -30,6 +34,7 @@ def window(app, request, monkeypatch, tmp_path):
     monkeypatch.setattr(announce, "app_in_foreground", lambda: True)
     monkeypatch.setattr(announce, "by_live_region", lambda _hwnd: None)
     monkeypatch.setattr(main_window, "Library", lambda: Library(tmp_path))   # empty: built-in materials
+    monkeypatch.setattr(settings, "_file", lambda: tmp_path / "settings.json")
     frame = main_window.MainWindow()
     frame.spoken = spoken
     yield frame
@@ -68,6 +73,9 @@ class Link:
         self.sent.append((command["command"], command.get("param", "")))
         self.machine.command(command)
         return "1"
+
+    def upload(self, file, name):
+        self.sent.append(("upload", name))
 
     def tick(self, count=1):
         for _ in range(count):
@@ -239,6 +247,61 @@ def test_filament_dialog(window):
     assert [material.label for material in dialog.choice()] == ["PETG", "PETG"]
     comtypes.client.GetModule("oleacc.dll")
     assert accessible_name(dialog.new).rstrip(":") == i18n.t("filament.new").replace("&", "")
+    dialog.Destroy()
+
+
+@pytest.fixture
+def sliced(tmp_path):
+    return slicing.inspect(make_sliced(tmp_path / "Mein Würfel.gcode.3mf"))
+
+
+def run_now(window, monkeypatch):
+    """No threads: do the background work at once."""
+    def now(busy, work, done):
+        window.say(busy)
+        done(work())
+    monkeypatch.setattr(window, "_in_background", now)
+
+
+def test_print(window, free, sliced, monkeypatch):
+    run_now(window, monkeypatch)
+    free.answers = [wx.ID_CANCEL, wx.ID_OK]
+    window._print(sliced)
+    assert not free.sent                              # the safe button sends nothing at all
+    window._print(sliced)
+    assert free.sent == [("upload", "Mein_Wuerfel.gcode.3mf"), ("project_file", "Metadata/plate_1.gcode")]
+    assert "PETG" in free.asked[0]                    # sliced for PETG, the printer is set to PLA
+    window._on_report(free.machine.raw)
+    assert window.status.state == "PREPARE" and window.controller.pending is None
+    window._print(sliced)                             # a print is active now
+    assert len(free.sent) == 2
+
+
+def test_result_puts_problems_first(window, sliced):
+    lines = window.result_lines(replace(sliced, missing=2, outside=True))
+    assert "2" in lines[0] and i18n.t("result.outside") in lines[1]
+
+
+def test_slice_dialog(window, monkeypatch):
+    library = make_library(Path(settings._file()).parent / "studio")
+    dialog = SliceDialog(window, Path("x.stl"), library, PRINTER)
+    assert dialog.process.GetStringSelection() == "Standard"
+    assert dialog.read().changes == {}                # nothing touched, profile stays as it is
+    dialog.layer_height.SetValue("0,28")
+    dialog.infill.SetValue("40 %")
+    dialog.support.SetSelection(1)
+    dialog.count.SetValue("3")
+    job = dialog.read()
+    assert job.changes == {"layer_height": "0.28", "sparse_infill_density": "40%", "enable_support": "1"}
+    assert (job.count, job.scale) == (3, 1.0)
+    errors = []
+    monkeypatch.setattr(wx, "MessageBox", lambda text, *_args: errors.append(text))
+    dialog.walls.SetValue("many")
+    assert dialog.read() is None and "50" in errors[0]
+    comtypes.client.GetModule("oleacc.dll")
+    for control_, key in ((dialog.process, "slice.process"), (dialog.infill, "slice.infill"),
+                          (dialog.scale, "slice.scale")):
+        assert accessible_name(control_).rstrip(":") == i18n.t(key).replace("&", "").rstrip(":")
     dialog.Destroy()
 
 

@@ -22,6 +22,12 @@ def studio_folder():
     return Path(os.environ["APPDATA"]) / "BambuStudio"
 
 
+def studio_program_folder():
+    # ProgramW6432 first: for a 32-bit Python "ProgramFiles" is the wrong folder.
+    program_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files"
+    return Path(program_files) / "Bambu Studio"
+
+
 def load(conf=None):
     """All printers Bambu Studio has an access code for."""
     conf = conf or studio_folder() / "BambuStudio.conf"
