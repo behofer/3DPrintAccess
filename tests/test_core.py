@@ -43,8 +43,8 @@ def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
     used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print|vision|question)\.[\w.]+)"', code))
     assert len(used) > 40
-    files = {"filament.json"}
-    assert used - files - i18n.load("de").keys() == set()
+    used = {name for name in used if not name.endswith((".json", ".stl", ".3mf"))}   # file names look alike
+    assert used - i18n.load("de").keys() == set()
 
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
