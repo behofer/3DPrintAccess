@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "3dprintaccess"
+version = "0.1.0"
+description = "Unofficial, screen reader friendly Windows app for Bambu Lab 3D printers"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["wxPython>=4.2.4", "paho-mqtt>=2.1", "comtypes>=1.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.gui-scripts]
+3dprintaccess = "printaccess.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+printaccess = ["locales/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

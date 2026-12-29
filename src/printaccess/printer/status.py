@@ -1,0 +1,145 @@
+"""Turn raw printer reports into a status, and a status into sentences. No network, no windows."""
+from dataclasses import dataclass
+
+from ..i18n import language, t
+from . import messages
+from .models import device_prefix, tested_name
+
+STATES = ("IDLE", "PREPARE", "RUNNING", "PAUSE", "FINISH", "FAILED", "SLICING")
+
+
+def merge(old, new):
+    """The printer sends partial reports; merge them into the full picture."""
+    result = dict(old)
+    for key, value in new.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            value = merge(result[key], value)
+        result[key] = value
+    return result
+
+
+def _number(value):
+    try:
+        return round(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class Status:
+    device: str               # first characters of the serial number, never the whole number
+    model: str | None         # None: nobody has tested this model yet
+    state: str
+    job: str
+    percent: int | None
+    layer: int | None
+    layers: int | None
+    minutes_left: int | None
+    nozzle: int | None
+    nozzle_target: int | None
+    bed: int | None
+    bed_target: int | None
+    filament_present: bool | None
+    codes: tuple              # codes of all active messages, 8 or 16 hex digits
+
+
+def parse(raw, serial):
+    codes = []
+    error = _number(raw.get("print_error"))
+    if error:
+        codes.append(f"{error:08X}")
+    for entry in raw.get("hms") or ():
+        codes.append(f"{int(entry['attr']):08X}{int(entry['code']):08X}")
+    switch = raw.get("hw_switch_state")
+    return Status(
+        device=device_prefix(serial), model=tested_name(serial),
+        state=raw.get("gcode_state", ""), job=raw.get("subtask_name") or "",
+        percent=_number(raw.get("mc_percent")),
+        layer=_number(raw.get("layer_num")), layers=_number(raw.get("total_layer_num")),
+        minutes_left=_number(raw.get("mc_remaining_time")),
+        nozzle=_number(raw.get("nozzle_temper")), nozzle_target=_number(raw.get("nozzle_target_temper")),
+        bed=_number(raw.get("bed_temper")), bed_target=_number(raw.get("bed_target_temper")),
+        filament_present=None if switch is None else switch != 0,
+        codes=tuple(codes))
+
+
+def state_text(status):
+    if status.state in STATES:
+        return t(f"state.{status.state}")
+    return t("state.unknown", state=status.state or "?")
+
+
+def duration_text(minutes):
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return t("duration.hours_minutes", hours=hours, minutes=rest)
+    if hours:
+        return t("duration.hours", hours=hours)
+    return t("duration.minutes", minutes=rest)
+
+
+def message_text(code, device):
+    text = messages.lookup(code, language(), device)
+    return t("message.known", text=text, code=code) if text else t("message.unknown", code=code)
+
+
+def _temperature(kind, value, target):
+    if value is None:
+        return []
+    if target:
+        return [t(f"status.{kind}_heating", value=value, target=target)]
+    return [t(f"status.{kind}_off", value=value)]
+
+
+def _progress(status):
+    """Only while printing or paused: before that the printer still reports the previous job."""
+    if status.state not in ("RUNNING", "PAUSE"):
+        return []
+    lines = []
+    if not status.layer:   # the percentage already rises while heating, so layers are more honest
+        lines.append(t("status.first_layer_pending"))
+    elif status.layers:
+        lines.append(t("status.layer", layer=status.layer, layers=status.layers))
+    if status.percent is not None and status.layer:
+        lines.append(t("status.percent", percent=status.percent))
+    if status.minutes_left is not None:
+        lines.append(t("status.time_left", duration=duration_text(status.minutes_left)))
+    return lines
+
+
+def lines(status):
+    """Everything we know, one fact per line."""
+    result = [t("status.state", state=state_text(status))]
+    result += [t("status.message", text=message_text(code, status.device)) for code in status.codes]
+    if status.job:
+        key = "status.job" if status.state in ("PREPARE", "RUNNING", "PAUSE") else "status.last_job"
+        result.append(t(key, job=status.job))
+    result += _progress(status)
+    result += _temperature("nozzle", status.nozzle, status.nozzle_target)
+    result += _temperature("bed", status.bed, status.bed_target)
+    if status.filament_present is not None:
+        result.append(t("status.filament_yes" if status.filament_present else "status.filament_no"))
+    result.append(t("status.model_tested", model=status.model) if status.model
+                  else t("status.model_untested", device=status.device))
+    return result
+
+
+def summary(status):
+    """Short version for speech."""
+    parts = [state_text(status)]
+    parts += [message_text(code, status.device) for code in status.codes]
+    parts += _progress(status)
+    return ". ".join(part.rstrip(".") for part in parts) + "."
+
+
+def changes(old, new):
+    """Sentences worth announcing. Unchanged things stay silent."""
+    if old is None:
+        return [summary(new)]
+    result = []
+    if new.state != old.state:
+        result.append(state_text(new) + ".")
+    result += [message_text(code, new.device) for code in new.codes if code not in old.codes]
+    if old.codes and not new.codes:
+        result.append(t("message.cleared"))
+    return result

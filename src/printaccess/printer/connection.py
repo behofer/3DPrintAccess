@@ -1,0 +1,128 @@
+"""Permanent connection to a real printer in the local network. READ ONLY.
+
+The only thing this module ever sends is "pushall", a request for the full status.
+"""
+import json
+import socket
+import ssl
+import threading
+import time
+
+import paho.mqtt.client as mqtt
+
+from .status import merge
+
+DISCOVERY_PORT = 2021
+DISCOVERY_SECONDS = 20
+MQTT_PORT = 8883
+PUSH_ALL = {"pushing": {"sequence_id": "0", "command": "pushall"}}
+
+
+def tls_context():
+    # The printer uses a self-signed certificate, so there is nothing to verify it against.
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def parse_announcement(data):
+    """(serial, address) from the printer's UDP announcement."""
+    head = {}
+    for line in data.decode(errors="replace").splitlines():
+        key, separator, value = line.partition(":")
+        if separator:
+            head[key.strip().lower()] = value.strip()
+    return head.get("usn"), head.get("location")
+
+
+def find_address(serial, stop, seconds=DISCOVERY_SECONDS):
+    """Wait for the announcement of this printer. None if it does not show up."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("", DISCOVERY_PORT))
+        listener.settimeout(0.5)
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not stop.is_set():
+            try:
+                data, sender = listener.recvfrom(4096)
+            except TimeoutError:
+                continue
+            found, address = parse_announcement(data)
+            if found == serial:
+                return address or sender[0]
+    return None
+
+
+class PrinterConnection:
+    """Calls on_report(raw) and on_problem(text_key) from a background thread."""
+
+    def __init__(self, credentials, on_report, on_problem):
+        self.serial = credentials.serial
+        self._code = credentials.access_code
+        self._on_report, self._on_problem = on_report, on_problem
+        self._raw = {}
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._client = None
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def close(self):
+        self._stop.set()
+        with self._lock:
+            client, self._client = self._client, None
+        if client:
+            client.disconnect()
+            client.loop_stop()
+
+    def _problem(self, key):
+        if not self._stop.is_set():
+            self._on_problem(key)
+
+    def _run(self):
+        try:
+            address = find_address(self.serial, self._stop)
+            if not address:
+                self._problem("error.printer_not_found")
+                return
+            client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+            client.username_pw_set("bblp", self._code)
+            client.tls_set_context(tls_context())
+            client.on_connect = self._connected
+            client.on_disconnect = self._disconnected
+            client.on_message = self._message
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                client.connect(address, MQTT_PORT, 30)
+                client.loop_start()   # reconnects on its own
+                self._client = client
+        except OSError:
+            self._problem("error.connection_failed")
+
+    def _connected(self, client, _userdata, _flags, reason, _properties=None):
+        if reason.is_failure:
+            self._problem("error.login_refused")
+            client.disconnect()   # retrying with the same code cannot help
+            return
+        self._raw = {}
+        client.subscribe(f"device/{self.serial}/report")
+        client.publish(f"device/{self.serial}/request", json.dumps(PUSH_ALL))
+
+    def _disconnected(self, _client, _userdata, _flags, _reason, _properties=None):
+        if self._raw:   # only if we were really connected, and only once per interruption
+            self._raw = {}
+            self._problem("error.connection_lost")
+
+    def _message(self, _client, _userdata, message):
+        try:
+            report = json.loads(message.payload).get("print")
+        except (ValueError, AttributeError):
+            return
+        if not isinstance(report, dict) or report.get("command", "push_status") != "push_status":
+            return
+        self._raw = merge(self._raw, report)
+        if "gcode_state" in self._raw and not self._stop.is_set():
+            self._on_report(self._raw)
