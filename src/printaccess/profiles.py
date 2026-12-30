@@ -125,6 +125,13 @@ class Library:
                 return profile if profile in self._index("machine")[0] else None
         return None
 
+    def model_name(self, model_id):
+        """Name of the printer model that a printer announces, or None."""
+        for name, data, _own in self._index("machine")[1]:
+            if model_id and data.get("type") == "machine_model" and data.get("model_id") == model_id:
+                return name
+        return None
+
     def materials(self, printer):
         """Generic filaments that fit the printer, with their temperatures."""
         result = []

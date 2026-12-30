@@ -41,7 +41,7 @@ def test_languages_have_same_keys_and_placeholders():
 
 def test_every_text_used_in_code_exists():
     code = "\n".join(file.read_text(encoding="utf-8") for file in SOURCE.rglob("*.py"))
-    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print|vision|question)\.[\w.]+)"', code))
+    used = set(re.findall(r'"((?:app|menu|main|button|state|status|duration|message|error|test|control|ask|hint|change|filament|slice|result|print|vision|question|help|object|advanced|monitor)\.[\w.]+)"', code))
     assert len(used) > 40
     used = {name for name in used if not name.endswith((".json", ".stl", ".3mf"))}   # file names look alike
     assert used - i18n.load("de").keys() == set()
@@ -49,16 +49,25 @@ def test_every_text_used_in_code_exists():
 
 @pytest.mark.parametrize("language", i18n.LANGUAGES)
 @pytest.mark.parametrize("prefixes", [("menu.printer", "menu.print", "menu.model", "menu.filament",
-                                       "menu.camera", "menu.help"), ("menu.describe", "menu.vision"),
+                                       "menu.camera", "menu.help"), ("menu.describe", "menu.monitor", "menu.vision"),
                                       *[("vision.provider", "vision.address", key, "vision.model", "vision.crop",
                                          "vision.save", "vision.get_key", "button.cancel")
                                         for key in ("vision.key", "vision.key_saved")],
                                       ("vision.description", "vision.save_picture", "button.close"),
                                       ("menu.load", "menu.unload"), ("menu.slice", "menu.print_file"),
-                                      ("result.list", "result.print", "result.save", "button.close"),
-                                      ("slice.printer", "slice.process", "slice.filament", "slice.layer_height",
+                                      ("result.list", "result.choose_plate", "result.print", "result.save", "object.describe",
+                                       "button.close"),
+                                      *[("slice.printer", "slice.process", "slice.filament", "slice.layer_height",
                                        "slice.infill", "slice.walls", "slice.support", "slice.brim", "slice.count",
-                                       "slice.scale", "slice.start", "button.cancel"),
+                                       "slice.scale", "slice.start", "button.cancel", "object.describe", "slice.fill", more)
+                                      for more in ("slice.advanced", "slice.advanced_count")],
+                                      ("advanced.group", "advanced.search", "advanced.list", "advanced.change",
+                                       "advanced.reset_one", "advanced.done", "button.cancel"),
+                                      ("advanced.accept", "advanced.reset", "button.cancel"),
+                                      ("monitor.enabled", "monitor.interval", "monitor.pause", "monitor.notes",
+                                       "vision.save", "menu.vision", "button.cancel"),
+                                      ("help.what_to_do", "help.retry", "help.open_firewall", "button.close"),
+                                      ("help.what_to_do", "help.send_anyway", "help.send_nothing"),
                                       ("filament.old.load", "filament.new", "filament.next", "button.cancel"),
                                       ("menu.pause", "menu.resume", "menu.answer", "menu.cancel"),
                                       ("test.list", "test.start", "test.heard", "test.partly", "test.not_heard",

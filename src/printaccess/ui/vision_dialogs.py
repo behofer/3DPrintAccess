@@ -1,28 +1,10 @@
 """Set up the AI connection and read a description."""
-import io
 import threading
 
 import wx
 
 from .. import vision
 from ..i18n import t
-
-# Share of the picture that is cut off. On the A1 mini the plate starts about 13 percent from the left and reaches
-# the right edge, and the print head is almost at the top. So there is not much to cut without losing the print.
-CROP_LEFT, CROP_TOP = 0.10, 0.05
-
-
-def crop(picture):
-    """Cut off the left and upper edge of a JPEG."""
-    image = wx.Image(io.BytesIO(picture), wx.BITMAP_TYPE_JPEG)
-    width, height = image.GetSize()
-    left, top = int(width * CROP_LEFT), int(height * CROP_TOP)
-    part = image.GetSubImage(wx.Rect(left, top, width - left, height - top))
-    part.SetOption(wx.IMAGE_OPTION_QUALITY, 90)
-    stream = io.BytesIO()
-    part.SaveFile(stream, wx.BITMAP_TYPE_JPEG)
-    return stream.getvalue()
-
 
 class VisionSettingsDialog(wx.Dialog):
     """Choose a provider; only the fields it needs are shown."""
@@ -140,8 +122,8 @@ class VisionSettingsDialog(wx.Dialog):
 class DescriptionDialog(wx.Dialog):
     """The description as a text field, so that it can be read line by line. Returns wx.ID_SAVEAS or cancel."""
 
-    def __init__(self, parent, text):
-        super().__init__(parent, title=t("vision.result"), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+    def __init__(self, parent, text, title="vision.result"):
+        super().__init__(parent, title=t(title), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         sizer, row = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.HORIZONTAL)
         sizer.Add(wx.StaticText(self, label=t("vision.description")), 0, wx.LEFT | wx.TOP, 8)
         self.text = wx.TextCtrl(self, value=f"{text}\n\n{t('vision.can_be_wrong')}", size=(620, 280),

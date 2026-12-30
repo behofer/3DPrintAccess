@@ -22,7 +22,7 @@ def make_library(folder):
     return Library(folder)
 
 
-def make_sliced(file, gcode=None, info=""):
+def make_sliced(file, gcode=None, info="", **settings):
     gcode = gcode or ("; HEADER\n; model printing time: 9m; total estimated time: 1h 15m 31s\n"
                       "; total layer number: 50\n; total filament weight [g] : 2.16\n")
     with zipfile.ZipFile(file, "w") as archive:
@@ -30,7 +30,7 @@ def make_sliced(file, gcode=None, info=""):
         archive.writestr("Metadata/plate_1.gcode.md5", "ABC\n")
         archive.writestr("Metadata/slice_info.config", info)
         archive.writestr("Metadata/project_settings.config",
-                         json.dumps({"printer_settings_id": PRINTER, "filament_type": ["PETG"]}))
+                         json.dumps({"printer_settings_id": PRINTER, "filament_type": ["PETG"], **settings}))
     return file
 
 

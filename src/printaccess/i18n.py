@@ -37,5 +37,9 @@ def number(value):
     return text.replace(".", ",") if _language == "de" else text
 
 
+def has(key):
+    return key in _texts
+
+
 def t(key, **values):
     return _texts[key].format(**values)

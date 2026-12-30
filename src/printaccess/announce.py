@@ -1,7 +1,7 @@
 """Speak a text through the running screen reader, without moving the focus.
 
 There are several ways and no screen reader documents all of them for this kind of window.
-The announcement test in the app shows which way works where.
+The announcement test shows which way works where. It is only in the menu when the app runs from the source code.
 """
 import ctypes
 from ctypes import wintypes

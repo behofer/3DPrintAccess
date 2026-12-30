@@ -76,7 +76,7 @@ def test_errors_are_explained(server, reply, key):
 
 def test_openai_gets_the_new_name_for_the_limit():
     for provider in vision.PROVIDERS:
-        body = vision.request_body(vision.Config(provider.address, "m", False), b"x", "", False)
+        body = vision.request_body(vision.Config(provider.address, "m", False), "p", [b"x"])
         assert ("max_completion_tokens" in body) == (provider.name == "OpenAI") != ("max_tokens" in body)
 
 
@@ -98,7 +98,7 @@ def test_slow_service_is_not_called_unreachable(server, monkeypatch):
 
 def test_thinking_is_only_switched_off_for_local_models(server):
     def body(address):
-        return vision.request_body(vision.Config(address, "m", False), b"x", "", False)
+        return vision.request_body(vision.Config(address, "m", False), "p", [b"x"])
     assert body("http://localhost:11434/v1")["reasoning_effort"] == "none"
     assert "reasoning_effort" not in body(vision.DEFAULT_ADDRESS)
     server.reply = (400, {}, {})                # a server that does not know the value

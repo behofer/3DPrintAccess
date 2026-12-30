@@ -14,12 +14,16 @@ import paho.mqtt.client as mqtt
 from .camera import snapshot
 from .control import NotConnected
 from .status import merge
-from .upload import upload
+from .upload import download_preview, upload
 
 DISCOVERY_PORT = 2021
 DISCOVERY_SECONDS = 20
 MQTT_PORT = 8883
 PUSH_ALL = {"pushing": {"sequence_id": "0", "command": "pushall"}}
+
+
+class PortTaken(OSError):
+    """Another program listens for printers and does not share."""
 
 
 def tls_context():
@@ -44,7 +48,10 @@ def find_address(serial, stop, seconds=DISCOVERY_SECONDS):
     """(address, model id) of this printer as soon as it announces itself, otherwise (None, None)."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("", DISCOVERY_PORT))
+        try:
+            listener.bind(("", DISCOVERY_PORT))
+        except OSError:
+            raise PortTaken from None
         listener.settimeout(0.5)
         end = time.monotonic() + seconds
         while time.monotonic() < end and not stop.is_set():
@@ -73,6 +80,7 @@ class PrinterConnection:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._client = None
+        self._camera = threading.Lock()   # the camera serves one viewer at a time
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -103,7 +111,12 @@ class PrinterConnection:
 
     def snapshot(self):
         """JPEG from the camera. Blocks; raises CameraError."""
-        return snapshot(self._address, self._code, tls_context())
+        with self._camera:
+            return snapshot(self._address, self._code, tls_context())
+
+    def preview(self, names, plate=1):
+        """Preview picture (PNG) of a sliced file on the printer or None. Blocks; raises UploadError."""
+        return download_preview(self._address, self._code, tls_context(), names, plate)
 
     def _problem(self, key):
         if not self._stop.is_set():
@@ -128,6 +141,8 @@ class PrinterConnection:
                 client.connect(address, MQTT_PORT, 30)
                 client.loop_start()   # reconnects on its own
                 self._client = client
+        except PortTaken:
+            self._problem("error.port_taken")
         except OSError:
             self._problem("error.connection_failed")
 

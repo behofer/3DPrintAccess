@@ -11,15 +11,17 @@ import pytest
 import wx
 import wx.adv
 
-from printaccess import announce, i18n, settings, slicing, vision
+from printaccess import announce, firewall, i18n, model, monitor, options, reference, settings, slicing, vision
 from printaccess.printer import control, simulator
 from printaccess.profiles import FALLBACK_MATERIALS, Library
-from printaccess.ui import main_window
+from printaccess.ui import main_window, watching
+from printaccess.ui.advanced_dialog import AdvancedDialog, ValueDialog
 from printaccess.ui.announcement_test import AnnouncementTestDialog
 from printaccess.ui.filament_dialog import FilamentDialog
-from printaccess.ui.slice_dialog import SliceDialog
+from printaccess.ui.monitor_dialog import MonitorDialog
+from printaccess.ui.slice_dialog import ResultDialog, SliceDialog
 from printaccess.ui.vision_dialogs import VisionSettingsDialog
-from samples import PRINTER, make_library, make_sliced
+from samples import PRINTER, box, make_library, make_sliced
 
 
 @pytest.fixture(scope="module")
@@ -37,6 +39,7 @@ def window(app, request, monkeypatch, tmp_path):
     monkeypatch.setattr(announce, "by_live_region", lambda _hwnd: None)
     monkeypatch.setattr(main_window, "Library", lambda: Library(tmp_path))   # empty: built-in materials
     monkeypatch.setattr(settings, "_file", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(reference, "folder", lambda: tmp_path / "printing")
     frame = main_window.MainWindow()
     frame.spoken = spoken
     yield frame
@@ -254,12 +257,12 @@ def test_filament_dialog(window):
 
 @pytest.fixture
 def sliced(tmp_path):
-    return slicing.inspect(make_sliced(tmp_path / "Mein Würfel.gcode.3mf"))
+    return slicing.inspect(make_sliced(tmp_path / "Mein Würfel.gcode.3mf"))[0]
 
 
 def run_now(window, monkeypatch):
     """No threads: do the background work at once."""
-    def now(busy, work, done):
+    def now(busy, work, done, slot="busy"):
         window.say(busy)
         done(work())
     monkeypatch.setattr(window, "_in_background", now)
@@ -281,7 +284,7 @@ def test_print(window, free, sliced, monkeypatch):
 
 def test_result_puts_problems_first(window, sliced):
     lines = window.result_lines(replace(sliced, missing=2, outside=True))
-    assert "2" in lines[0] and i18n.t("result.outside") in lines[1]
+    assert i18n.t("result.outside") in lines[0] and "2" in lines[1]
 
 
 def test_slice_dialog(window, monkeypatch):
@@ -447,4 +450,353 @@ def test_announcement_dialog_report(window):
     dialog.rate("heard")
     assert dialog.results["notification"] == "heard"
     assert i18n.t("test.result.heard") in dialog.report()
+    dialog.Destroy()
+
+
+# --- version 0.2.0 ---
+
+def test_recognised_printer_is_announced_once(window, link):
+    assert i18n.t("main.recognised", model="A1 mini") in window.spoken[0]
+    link.tick(3)
+    assert sum("A1 mini" in text for text in window.spoken) == 1
+
+
+def test_announcement_test_is_missing_in_the_published_program(window, monkeypatch):
+    def labels():
+        return [item.GetItemLabel() for menu, _title in window.GetMenuBar().GetMenus() for item in menu.GetMenuItems()]
+    assert i18n.t("menu.test") in labels() and i18n.t("menu.monitor") in labels()
+    monkeypatch.setattr(main_window.sys, "frozen", True, raising=False)
+    window._build_menu()
+    assert i18n.t("menu.test") not in labels()
+
+
+@pytest.fixture
+def texts(monkeypatch):
+    """Every text window that opens; texts.choice is the button the user presses."""
+    result = SimpleNamespace(shown=[], choice=wx.ID_CANCEL)
+
+    class Dialog:
+        def __init__(self, _parent, title, _label, text, buttons=(), close="button.close"):
+            result.shown.append((title, text, [button for button, _key in buttons]))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def ShowModal(self):
+            return result.choice
+    monkeypatch.setattr(main_window, "TextDialog", Dialog)
+    monkeypatch.setattr(wx, "CallLater", lambda _delay, action: action())
+    return result
+
+
+@pytest.mark.parametrize("key", main_window.FINAL_PROBLEMS)
+def test_no_printer_opens_help(window, link, texts, monkeypatch, key):
+    monkeypatch.setattr(main_window.threading, "Thread", lambda target, daemon: SimpleNamespace(start=target))
+    monkeypatch.setattr(wx, "CallAfter", lambda action: action())
+    monkeypatch.setattr(firewall, "check", lambda: ("blocked", True))
+    window._on_problem(key)
+    (title, text, buttons), = texts.shown
+    assert title == i18n.t("help.no_printer") and i18n.t(key) in text and main_window.RETRY in buttons
+    assert i18n.t("help.developer_mode_short") in text
+    assert (i18n.t("help.firewall.blocked") in text) == (key != "error.login_refused")
+    assert window.connection is None and window.lines == [i18n.t(key)] and window.spoken[-1] == i18n.t(key)
+
+
+def test_lost_connection_opens_nothing(window, link, texts):
+    window._on_problem("error.connection_lost")
+    assert not texts.shown and window.connection is link
+
+
+def test_developer_mode_is_explained_before_writing(window, link, texts):
+    link.machine.raw["flag3"] |= 16
+    link.tick(4)
+    window.pause()                              # urgent: sent at once
+    assert link.sent == [("pause", "")] and not texts.shown
+    window._on_report(link.machine.raw)
+    window.cancel()
+    assert len(link.sent) == 1 and len(texts.shown) == 1 and main_window.SEND_ANYWAY in texts.shown[0][2]
+    texts.choice, link.answers = main_window.SEND_ANYWAY, [wx.ID_CANCEL, wx.ID_OK]
+    window.cancel()
+    window.cancel()                             # explained once per connection
+    assert link.sent[-1] == ("stop", "") and len(texts.shown) == 2
+
+
+def test_refused_command_explains_developer_mode(window, link, texts):
+    link.tick(4)
+    window.pause()
+    window._on_reply({"sequence_id": "1", "err_code": control.DEVELOPER_MODE_OFF})
+    assert texts.shown[0][0] == i18n.t("help.developer_mode")
+    assert window.spoken[-1] == i18n.t("control.developer_mode_off")
+
+
+# --- advanced settings ---
+
+@pytest.fixture
+def slice_dialog(window, tmp_path):
+    library = make_library(tmp_path / "studio")
+    dialog = SliceDialog(window, box(tmp_path / "x.stl", 10, 10, 10), library, PRINTER)
+    yield dialog
+    dialog.Destroy()
+
+
+def test_advanced_changes_end_up_in_the_job(window, slice_dialog):
+    slice_dialog.walls.SetValue("4")
+    slice_dialog.take({"process": {"layer_height": "0.1", "fuzzy_skin": "all", "brim_type": "inner_only"},
+                       "filament": {"nozzle_temperature": ["230"]}})
+    job = slice_dialog.read()
+    assert job.changes == {"layer_height": "0.1", "fuzzy_skin": "all", "brim_type": "inner_only"}
+    assert job.filament_changes == {"nozzle_temperature": ["230"]} and (job.count, job.scale) == (1, 1.0)
+    assert "3" in slice_dialog.more.GetLabel()
+    slice_dialog.brim.SetSelection(1)           # the field of the simple dialog wins
+    assert slice_dialog.read().changes["brim_type"] == "no_brim"
+    slice_dialog._fill_values()                 # another process profile
+    assert slice_dialog.read().changes == {} and slice_dialog.read().filament_changes
+    assert window.spoken[-1] == i18n.t("slice.advanced_dropped", count=2)
+
+
+def test_unusual_temperature_needs_a_confirmation(window, slice_dialog, monkeypatch):
+    asked, answers = [], [False, True]
+    monkeypatch.setattr(window, "_confirm", lambda question, **values: asked.append((question, values)) or answers.pop(0))
+    monkeypatch.setattr(options, "temperature_warnings", lambda *_args: [(300, 190, 240)])
+    ended = []
+    monkeypatch.setattr(slice_dialog, "EndModal", ended.append)
+    slice_dialog._on_start(None)
+    assert slice_dialog.job is None and not ended
+    slice_dialog._on_start(None)
+    assert slice_dialog.job and ended == [wx.ID_OK] and asked[0] == ("temperature", {"value": "300", "low": 190, "high": 240})
+
+
+@pytest.fixture
+def advanced(window):
+    profiles = {"process": {"layer_height": "0.2", "wall_loops": "2", "outer_wall_speed": ["200"]},
+                "filament": {"filament_flow_ratio": ["0.98"], "filament_z_hop": ["nil"]}}
+    dialog = AdvancedDialog(window, profiles, {"process": {"wall_loops": "3"}, "filament": {}}, window.speak)
+    yield dialog
+    dialog.Destroy()
+
+
+def test_advanced_list(advanced, window):
+    advanced.group.SetSelection(1)
+    advanced.fill()
+    assert advanced.list.GetStrings() == [i18n.t("advanced.line_changed", line=i18n.t(
+        "advanced.line", name=options.label("process", "wall_loops"), value="3"))]
+    advanced.reset()
+    assert advanced.changes["process"] == {} and advanced.list.GetString(0) == i18n.t("advanced.nothing")
+    advanced.search.SetValue("layer_hei")
+    assert advanced._selected()[0].key == "layer_height"
+    advanced.set(*advanced._selected(), "0.3")
+    advanced.set(*advanced._selected(), "0.20")            # the value of the profile is no change
+    assert advanced.changes["process"] == {}
+    advanced.search.SetValue("")
+    advanced.group.SetSelection(0)
+    advanced.fill()
+    assert advanced.list.GetCount() > 90
+    comtypes.client.GetModule("oleacc.dll")
+    for field, key in ((advanced.list, "advanced.list"), (advanced.group, "advanced.group"),
+                       (advanced.search, "advanced.search")):
+        assert accessible_name(field).rstrip(":") == i18n.t(key).replace("&", "").rstrip(":")
+
+
+def test_every_setting_can_be_edited(window):
+    """Opens the edit window for all settings: the unchanged value stays the same."""
+    for kind in ("process", "filament"):
+        for item in options.catalogue().values():
+            if item.kind != kind:
+                continue
+            old = item.default or (item.choices[0] if item.choices else "x" if item.type in ("text", "code")
+                                   else "15%" if item.type == "pct" else "3")
+            old = [old] if kind == "filament" else old
+            dialog = ValueDialog(window, item, old, old)
+            assert options.same(dialog.read(), old), item.key
+            assert isinstance(dialog.read(), type(old))
+            dialog.Destroy()
+
+
+def test_value_dialog_names_profile_value(window):
+    comtypes.client.GetModule("oleacc.dll")
+    dialog = ValueDialog(window, options.catalogue()["process", "layer_height"], "0.1", "0.2")
+    assert "0.2 mm" in accessible_name(dialog.field) and dialog.field.GetValue() == "0.1"
+    dialog.Destroy()
+
+
+def test_ignored_settings_are_reported_first(window, sliced):
+    line = window.result_lines(replace(sliced, ignored=(("process", "fuzzy_skin"),)))[0]
+    assert options.label("process", "fuzzy_skin") in line
+
+
+def test_print_beyond_the_plate_needs_its_own_confirmation(window, free, sliced, monkeypatch):
+    run_now(window, monkeypatch)
+    # Made for a larger printer, but the connected one counts.
+    monkeypatch.setattr(window, "_printer_profile", lambda: PRINTER)
+    monkeypatch.setattr(window.library, "flat", lambda *_args: {
+        "printable_area": ["0x0", "180x0", "180x180", "0x180"], "printable_height": "180"})
+    large = replace(sliced, extent=(10, 10, 192.5, 100, 20), area=model.Plate(0, 0, 256, 256, 256))
+    problem, = window.limit_warnings(large)
+    assert i18n.t("result.beyond.right", distance=i18n.number(12.5)) in problem
+    assert problem in window.result_lines(large)[0]
+    free.answers = [wx.ID_CANCEL]
+    window._print(large)
+    assert not free.sent and problem in free.asked[0] and len(free.asked) == 1
+    free.answers = [wx.ID_OK, wx.ID_CANCEL]
+    window._print(large)
+    assert not free.sent and problem in free.asked[2]
+    assert window.limit_warnings(replace(large, extent=(0, 0, 180, 180, 180))) == []
+
+
+def test_plate_can_be_chosen(window, free, sliced, monkeypatch):
+    first, second = (replace(sliced, plate=number, plates=2, parts=number) for number in (1, 2))
+    plates = [(window._plate_name(one), window.result_lines(one)) for one in (first, second)]
+    described = []
+    dialog = ResultDialog(window, plates, described.append)
+    assert dialog.plate.GetCount() == 2 and i18n.t("result.parts", count=1) in dialog.list.GetStrings()
+    dialog._show(1)
+    assert dialog.index == 1 and i18n.t("result.parts", count=2) in dialog.list.GetStrings()
+    comtypes.client.GetModule("oleacc.dll")
+    assert accessible_name(dialog.plate).rstrip(":") == i18n.t("result.choose_plate").replace("&", "").rstrip(":")
+    dialog.Destroy()
+    assert i18n.t("result.plate_problem", name=plates[0][0]) == window._plate_name(replace(first, missing=1))
+
+
+def test_filling_the_plate(window, slice_dialog, monkeypatch):
+    monkeypatch.setattr(window, "find_room", lambda job, done: done(job.count + 6))
+    slice_dialog.fill_plate()
+    assert slice_dialog.read().count == 7 and window.spoken[-1] == i18n.t("slice.filled", count=7)
+
+
+# --- describing objects ---
+
+def test_object_is_described_in_both_dialogs(window, vault, slice_dialog, sliced, monkeypatch):
+    run_now(window, monkeypatch)
+    vision.save_config(vision.Config("http://localhost:1/v1", "m", False))
+    sent, shown = [], []
+    monkeypatch.setattr(vision, "describe_object", lambda _config, *rest: sent.append(rest) or "A cube.")
+    monkeypatch.setattr(window, "_show_description", lambda result, title: shown.append((result[1], title)))
+    slice_dialog.describe()
+    picture, facts, four_views = sent[0]
+    assert picture.startswith(b"\xff\xd8") and four_views and "10.0 x 10.0 x 10.0" in facts[-1]
+    dialog = ResultDialog(window, [("", ["line"])], lambda _index: None)
+    assert dialog.GetAcceleratorTable().IsOk() and slice_dialog.GetAcceleratorTable().IsOk()
+    dialog.Destroy()
+    assert shown == [("A cube.", "object.result")]
+    with pytest.raises(vision.VisionError):     # a file without lines and without a picture
+        window._describe_sliced(sliced, [])
+
+
+def test_description_does_not_block_slicing(window):
+    window.describing = "x"
+    assert window._is_busy("describing") and not window._is_busy()
+
+
+# --- monitoring ---
+
+@pytest.fixture
+def watched(window, link, vault, monkeypatch):
+    """Monitoring is on and allowed to pause. watched.verdicts are the answers of the AI."""
+    vision.save_config(vision.Config("http://localhost:1/v1", "m", False))
+    link.verdicts, link.references = [], []
+    link.snapshot = picture
+
+    def check(_config, _picture, _status, references):
+        link.references.append(references)
+        answer = link.verdicts.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        window._on_report(link.machine.raw)       # the printer goes on while the AI is thinking
+        return monitor.Verdict(answer, "SPAGHETTI", "Lose strands.")
+    monkeypatch.setattr(vision, "check", check)
+    monkeypatch.setattr(watching.threading, "Thread",
+                        lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(wx, "CallAfter", lambda action: action())
+    clock = SimpleNamespace(now=100.0)
+
+    def tick_clock():
+        clock.now += 0.01
+        return clock.now
+    window.watcher.monitor._clock = tick_clock
+    link.clock = clock
+    window.watcher.change(monitor.Settings(True, 3, True))
+    window._on_report(link.machine.raw)
+    link.tick(4)
+    window.spoken.clear()
+    return link
+
+
+def test_problem_on_two_pictures_pauses(window, watched):
+    watched.verdicts = ["PROBLEM", "PROBLEM"]
+    window._on_timer()
+    assert not watched.sent
+    watched.clock.now += 30
+    window._on_timer()
+    assert watched.sent == [("pause", "")]
+    assert window.spoken[-1] == i18n.t("monitor.paused", text="Lose strands.")
+    window._on_report(watched.machine.raw)
+    assert "Lose strands." in " ".join(window.status_list.GetStrings()) and window.watcher._pause_note
+    assert not watched.asked                    # never a question
+
+
+@pytest.mark.parametrize("change", [
+    lambda window: setattr(window.watcher, "settings", monitor.Settings(True, 3, False)),
+    lambda window: window.controller.__dict__.update(pending=control.CANCEL, _deadline=float("inf")),
+    lambda window: setattr(window, "job", SimpleNamespace(ended=lambda _status: False, overdue=lambda: False))])
+def test_no_pause_without_permission_or_against_the_user(window, watched, change):
+    watched.verdicts = ["PROBLEM", "PROBLEM"]
+    window._on_timer()
+    watched.clock.now += 30
+    change(window)
+    window._on_timer()
+    assert not watched.sent and i18n.t("monitor.problem", text="Lose strands.") in window.spoken
+
+
+def test_good_print_is_reported_once(window, watched):
+    watched.verdicts = ["OK", "OK"]
+    window._on_timer()
+    spoken, lines = len(window.spoken), window.history.GetCount()
+    watched.clock.now += 200
+    window._on_timer()
+    assert spoken == 1 and len(window.spoken) == 1 and window.history.GetCount() == lines + 1
+
+
+def test_monitoring_reports_when_it_cannot_see(window, watched):
+    watched.verdicts = [vision.VisionError("vision.error.credit", {})]
+    window._on_timer()
+    assert i18n.t("vision.error.credit") in window.spoken[-1] and not watched.sent
+
+
+def test_other_ai_service_stops_the_monitoring(window, watched):
+    vision.save_config(vision.Config(vision.DEFAULT_ADDRESS, "m", False, "secret"))
+    window._on_timer()
+    assert not window.watcher.settings.enabled and not monitor.load_settings().enabled
+    assert window.spoken[-1] == i18n.t("monitor.stopped_consent") and not watched.references
+
+
+def test_monitoring_is_off_by_default(window, link, monkeypatch):
+    monkeypatch.setattr(watching.threading, "Thread", None)      # would fail
+    link.snapshot = picture
+    link.tick(5)
+    window._on_timer()
+    assert window.watcher.lines() == []
+
+
+def test_monitor_dialog_warns_before_pausing(window, vault, monkeypatch):
+    asked, answers, ended = [], [False, True], []
+    dialog = MonitorDialog(window, monitor.Settings(), lambda name, **_values: asked.append(name) or answers.pop(0))
+    monkeypatch.setattr(dialog, "EndModal", ended.append)
+    assert dialog.minutes.GetCount() == 13 and dialog.read() == monitor.Settings()
+    dialog._on_save(None)
+    dialog.enabled.SetValue(True)
+    dialog._on_save(None)
+    assert not asked and len(ended) == 2
+    dialog.pause.SetValue(True)
+    dialog._on_save(None)
+    assert asked == ["monitor_pause"] and len(ended) == 2 and not dialog.pause.GetValue()
+    dialog.pause.SetValue(True)
+    dialog._on_save(None)
+    assert len(ended) == 3 and dialog.read().pause
+    assert vision.load_config().model in dialog.notes.GetValue()
+    comtypes.client.GetModule("oleacc.dll")
+    assert accessible_name(dialog.minutes).rstrip(":") == i18n.t("monitor.interval").replace("&", "").rstrip(":")
+    assert accessible_name(dialog.notes) == i18n.t("monitor.notes").replace("&", "")
     dialog.Destroy()

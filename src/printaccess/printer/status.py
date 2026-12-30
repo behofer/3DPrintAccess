@@ -49,6 +49,8 @@ class Status:
     loaded_type: str          # filament type set at the printer for the external spool
     nozzle_diameter: str
     new_protocol: bool        # firmware calls the external spool 255 instead of 254
+    file: str                 # what the printer says about the printed file, with or without path
+    commands_blocked: bool    # the printer says that it only obeys signed commands: developer mode is off
     codes: tuple              # codes of all active messages, 8 or 16 hex digits
 
     @property
@@ -61,6 +63,19 @@ def _new_protocol(raw):
     """Same check as in Bambu Studio."""
     return (all(key in raw for key in ("cfg", "fun", "aux", "stat"))
             or bool((_number(raw.get("flag3")) or 0) >> 9 & 1))
+
+
+def _commands_blocked(raw):
+    """Is developer mode certainly off?
+
+    Newer firmware says it in the field "fun". An A1 mini does not send this field; there bit 4 of "flag3" is the
+    best sign we know. It is not set on our printer with developer mode on; the opposite is only hearsay.
+    So this is good for a warning, never for a lock.
+    """
+    try:
+        return bool(int(str(raw["fun"]), 16) >> 29 & 1)
+    except (KeyError, ValueError):
+        return bool((_number(raw.get("flag3")) or 0) >> 4 & 1)
 
 
 def parse(raw, serial):
@@ -86,7 +101,8 @@ def parse(raw, serial):
         change_step=ams_status & 0xFF if ams_status >> 8 == _CHANGE_RUNNING else None,
         loaded_type=(raw.get("vt_tray") or {}).get("tray_type") or "",
         nozzle_diameter=str(raw.get("nozzle_diameter") or "0.4"),
-        new_protocol=_new_protocol(raw),
+        new_protocol=_new_protocol(raw), file=str(raw.get("gcode_file") or ""),
+        commands_blocked=_commands_blocked(raw),
         codes=tuple(codes))
 
 

@@ -1,8 +1,11 @@
-"""Copy a file to the printer: FTP with immediate TLS on port 990."""
+"""Copy a file to or from the printer: FTP with immediate TLS on port 990."""
 import ftplib
 import ssl
 
+from . import preview
+
 PORT = 990
+FOLDERS = ("", "cache/")      # prints of this app, prints of Bambu Studio and the cloud
 
 
 class UploadError(Exception):
@@ -39,13 +42,50 @@ class _ImplicitFTPS(ftplib.FTP_TLS):
                 connection.sendall(block)
         return self.voidresp()
 
+    def preview(self, name, plate):
+        """Preview picture from the start of a sliced file or None. The connection is not usable afterwards."""
+        self.voidcmd("TYPE I")
+        data = bytearray()
+        with self.transfercmd(f"RETR {name}") as connection:
+            while len(data) < preview.ENOUGH and (block := connection.recv(65536)):
+                data += block
+                picture = preview.find(data, plate)
+                if picture:
+                    return picture
+        return None
+
+
+def _login(ftp, address, access_code):
+    ftp.connect(address, PORT, timeout=30)
+    ftp.login("bblp", access_code)
+    ftp.prot_p()
+
+
+def download_preview(address, access_code, context, names, plate=1):
+    """Preview picture (PNG) of the first of these files that exists, or None. Only reads.
+
+    Blocks; raises UploadError.
+    """
+    ftp = _ImplicitFTPS(context=context)
+    try:
+        _login(ftp, address, access_code)
+        for name in (folder + name for name in names for folder in FOLDERS):
+            try:
+                ftp.size(name)
+            except ftplib.error_perm:
+                continue     # does not exist
+            return ftp.preview(name, plate)
+        return None
+    except (OSError, EOFError, ftplib.Error):
+        raise UploadError from None   # the original error could contain the address
+    finally:
+        ftp.close()
+
 
 def upload(address, access_code, context, file, name):
     ftp = _ImplicitFTPS(context=context)
     try:
-        ftp.connect(address, PORT, timeout=30)
-        ftp.login("bblp", access_code)
-        ftp.prot_p()
+        _login(ftp, address, access_code)
         with open(file, "rb") as source:
             ftp.storbinary(f"STOR {name}", source)
         if ftp.size(name) != file.stat().st_size:
